@@ -1,7 +1,9 @@
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use crate::events::Shared;
+use crate::processes::{self, Tracker};
 use crate::status::{State, Status};
 use crate::{MainResult, brief, cli::Options, client, events, git, status};
 
@@ -81,10 +83,16 @@ pub async fn run(mut options: Options) -> MainResult<()> {
     let mut status = Status::start(&options, before, events_path, brief.policy.clone());
     status.write(&artifacts.directory.join("status.json"))?;
     status::handover(&artifacts.handover, &*events::lock(&shared)?, &status)?;
-    let result = match WorkingDirectory::enter(&options.repo) {
-        Ok(_directory) => client::connect(&options, brief, &shared).await,
+    let mut tracker = Tracker::new(0);
+    let result = match validate_mode(&options) {
         Err(error) => Err(error),
+        Ok(()) => match WorkingDirectory::enter(&options.repo) {
+            Ok(_directory) => run_monitored(&options, brief, &shared, &mut tracker).await,
+            Err(error) => Err(error),
+        },
     };
+    cleanup(&options, &shared, &mut tracker)?;
+    status.resources = tracker.resources;
     finalize(&options, &artifacts, &shared, &mut status, result)?;
     println!("{:?}: {}", status.state, artifacts.handover.display());
     if status.state != State::Done {
@@ -94,6 +102,72 @@ pub async fn run(mut options: Options) -> MainResult<()> {
             artifacts.directory.join("status.json").display()
         )
         .into());
+    }
+    Ok(())
+}
+
+async fn run_monitored(
+    options: &Options,
+    brief: brief::Brief,
+    shared: &Shared,
+    tracker: &mut Tracker,
+) -> MainResult<client::Outcome> {
+    let mut result = Box::pin(client::connect(options, brief, shared));
+    let mut tick = tokio::time::interval(options.sample);
+    let mut discover = tokio::time::interval(std::time::Duration::from_millis(100));
+    let mut sampling_failed = false;
+    loop {
+        tokio::select! {
+            value = &mut result => {
+                let journal = events::lock(shared)?;
+                tracker.attach_adapter(std::process::id(), &journal.final_process_table);
+                tracker.remember_descendants(&journal.final_process_table);
+                return value;
+            },
+            _ = discover.tick() => {
+                let table = processes::snapshot()?;
+                tracker.attach_adapter(std::process::id(), &table);
+                tracker.remember_descendants(&table);
+                write_pids(options, tracker)?;
+            }
+            _ = tick.tick() => {
+                match processes::snapshot() {
+                    Ok(table) => {
+                        let quiet = events::lock(shared)?.last_update;
+                        tracker.sample(&table, processes::SampleConfig { now: Instant::now(), quiet_since: quiet, threshold: options.spin, cpu_limit: options.spin_cpu });
+                        write_pids(options, tracker)?;
+                    }
+                    Err(error) if !sampling_failed => { eprintln!("process sampling unavailable: {error}"); sampling_failed = true; }
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+}
+
+fn cleanup(options: &Options, shared: &Shared, tracker: &mut Tracker) -> MainResult<()> {
+    if let Err(error) = processes::reap(tracker, options.grace) {
+        events::lock(shared)?.error = Some(format!("process reaping failed: {error}"));
+    }
+    if let Err(error) = write_pids(options, tracker) {
+        events::lock(shared)?.error = Some(format!("writing pids failed: {error}"));
+    }
+    Ok(())
+}
+
+fn write_pids(options: &Options, tracker: &Tracker) -> MainResult<()> {
+    let Some(name) = options.brief.file_stem() else {
+        return Err("brief has no name".into());
+    };
+    processes::write_pids(
+        &options.data_dir.join("runs").join(name).join("pids.json"),
+        tracker,
+    )
+}
+
+fn validate_mode(options: &Options) -> MainResult<()> {
+    if let Some(mode) = &options.mode {
+        return client::validate_mode(mode);
     }
     Ok(())
 }
@@ -116,20 +190,13 @@ fn finalize(
         }
     };
     let journal = events::lock(shared)?;
+    apply_journal(status, &journal);
     if let Some((forced, detail)) = &journal.termination {
         state = *forced;
         status.error = Some(detail.clone());
     }
     if reason.is_none() {
         reason = journal.completion_reason.clone();
-    }
-    status.permission_decisions = journal.decisions.len();
-    status.model = journal.model.clone();
-    status.effort = journal.effort.clone();
-    status.mode = journal.mode.clone();
-    status.mode_supported = journal.mode_supported;
-    if let Some(session) = &journal.session {
-        status.session_id = Some(session.to_string());
     }
     if let Err(error) = journal.check() {
         status.error = Some(error.to_string());
@@ -146,6 +213,18 @@ fn finalize(
         status.error = Some(error.to_string());
     }
     status.write(&artifacts.directory.join("status.json"))
+}
+
+fn apply_journal(status: &mut Status, journal: &events::Journal) {
+    status.permission_decisions = journal.decisions.len();
+    status.collect_journal(journal);
+    status.model = journal.model.clone();
+    status.effort = journal.effort.clone();
+    status.mode = journal.mode.clone();
+    status.mode_supported = journal.mode_supported;
+    if let Some(session) = &journal.session {
+        status.session_id = Some(session.to_string());
+    }
 }
 
 fn finish_diff(options: &Options, status: &mut Status) -> MainResult<()> {

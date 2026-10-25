@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -30,6 +30,19 @@ pub struct Journal {
     pub termination: Option<(crate::status::State, String)>,
     pub completion_reason: Option<String>,
     pub error: Option<String>,
+    pub final_process_table: Vec<crate::processes::ProcInfo>,
+    pub usage: Usage,
+    pub quota: Value,
+    pub pending_prompts: HashSet<String>,
+}
+
+#[derive(Clone, Default, serde::Serialize)]
+pub struct Usage {
+    pub total: u64,
+    pub input: u64,
+    pub cached_read: u64,
+    pub output: u64,
+    pub thought: u64,
 }
 
 impl Journal {
@@ -55,10 +68,16 @@ impl Journal {
             termination: None,
             completion_reason: None,
             error: None,
+            final_process_table: Vec::new(),
+            usage: Usage::default(),
+            quota: Value::Null,
+            pending_prompts: HashSet::new(),
         })))
     }
 
     pub fn wire(&mut self, line: &str, direction: LineDirection) {
+        let incoming = matches!(direction, LineDirection::Stdout);
+        let outgoing = matches!(direction, LineDirection::Stdin);
         let direction = match direction {
             LineDirection::Stdin => "to_agent",
             LineDirection::Stdout => "from_agent",
@@ -68,7 +87,33 @@ impl Journal {
             Ok(value) => value,
             Err(_) => Value::Null,
         };
+        if outgoing && message["method"] == "session/prompt" {
+            let key = id_key(&message["id"]);
+            if let Some(key) = key {
+                self.pending_prompts.insert(key);
+            }
+        }
+        if incoming {
+            self.prompt_result(&message);
+        }
         self.record(json!({"type":"wire", "direction":direction, "raw":line, "message":message}));
+    }
+
+    fn prompt_result(&mut self, message: &Value) {
+        let key = id_key(&message["id"]);
+        let Some(key) = key else {
+            return;
+        };
+        if !self.pending_prompts.remove(&key) {
+            return;
+        }
+        let usage = &message["result"]["usage"];
+        add_usage(&mut self.usage.total, usage, "totalTokens");
+        add_usage(&mut self.usage.input, usage, "inputTokens");
+        add_usage(&mut self.usage.cached_read, usage, "cachedReadTokens");
+        add_usage(&mut self.usage.output, usage, "outputTokens");
+        add_usage(&mut self.usage.thought, usage, "thoughtTokens");
+        self.quota = message["result"]["_meta"]["quota"].clone();
     }
 
     pub fn record(&mut self, mut event: Value) {
@@ -109,6 +154,22 @@ impl Journal {
             }
         }
         cached.clone()
+    }
+}
+
+fn id_key(value: &Value) -> Option<String> {
+    if let Some(number) = value.as_u64() {
+        return Some(number.to_string());
+    }
+    if let Some(text) = value.as_str() {
+        return Some(text.to_owned());
+    }
+    None
+}
+
+fn add_usage(target: &mut u64, usage: &Value, key: &str) {
+    if let Some(value) = usage[key].as_u64() {
+        *target += value;
     }
 }
 

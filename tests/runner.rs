@@ -397,6 +397,7 @@ fn help_lists_modes_and_flags() -> TestResult<()> {
     let help = String::from_utf8(output.stdout)?;
     for flag in [
         "run",
+        "doctor",
         "--agent",
         "--repo",
         "--effort",
@@ -405,6 +406,9 @@ fn help_lists_modes_and_flags() -> TestResult<()> {
         "--out",
         "--idle-limit-secs",
         "--total-limit-secs",
+        "--sample-secs",
+        "--spin-cpu",
+        "--spin-secs",
     ] {
         assert!(help.contains(flag), "{flag}");
     }
@@ -428,4 +432,124 @@ fn events_stay_outside_the_vault() -> TestResult<()> {
     assert!(!fixture.run.join("events.jsonl").exists());
     assert!(wire_has(&fixture.events()?, "to_agent", "session/prompt"));
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn detached_spinner_is_reported_reaped_and_remains_a_safe_pid_record() -> TestResult<()> {
+    require_ps()?;
+    let fixture = Fixture::new()?;
+    let output = run(fixture.command("spin").args([
+        "--idle-limit-secs",
+        "10",
+        "--sample-secs",
+        "1",
+        "--spin-secs",
+        "2",
+        "--spin-cpu",
+        "90",
+    ]))?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_spinner_artifacts(&fixture)
+}
+
+fn assert_spinner_artifacts(fixture: &Fixture) -> TestResult<()> {
+    let status = fixture.status()?;
+    let spinning = status["resources"]["spinning"]
+        .as_array()
+        .ok_or("spinning missing")?;
+    let reaped = status["resources"]["reaped"]
+        .as_array()
+        .ok_or("reaped missing")?;
+    assert!(!spinning.is_empty());
+    assert!(!reaped.is_empty());
+    let pids: Value =
+        serde_json::from_slice(&fs::read(fixture.data.join("runs/brief/pids.json"))?)?;
+    let spinner = fs::read_to_string(fixture.repo.join("spinner.pid"))?;
+    let spinner_pid = spinner.parse::<u32>()?;
+    assert_reported_pid(spinning, spinner_pid);
+    assert_reported_pid(reaped, spinner_pid);
+    let records = pids.as_array().ok_or("pids must be an array")?;
+    let mut found = false;
+    for entry in records {
+        if entry["pid"] == spinner_pid {
+            found = true;
+        }
+    }
+    assert!(found);
+    let doctor = Command::new(env!("CARGO_BIN_EXE_kratt-v5"))
+        .args(["doctor", "--data-dir"])
+        .arg(&fixture.data)
+        .output()?;
+    assert!(doctor.status.success());
+    assert!(String::from_utf8(doctor.stdout)?.is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_lists_and_kills_a_persisted_live_sleeper() -> TestResult<()> {
+    require_ps()?;
+    let fixture = Fixture::new()?;
+    let mut sleeper = Command::new("sleep").arg("60").spawn()?;
+    let pid = sleeper.id();
+    let table = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "lstart="])
+        .output()?;
+    let started = String::from_utf8(table.stdout)?.trim().to_owned();
+    let normalized = started.split_whitespace().collect::<Vec<_>>().join(" ");
+    let run_dir = fixture.data.join("runs/sleeper");
+    fs::create_dir_all(&run_dir)?;
+    fs::write(
+        run_dir.join("pids.json"),
+        serde_json::to_vec(&[
+            serde_json::json!({"pid":pid,"started":normalized,"command":"sleep 60"}),
+        ])?,
+    )?;
+    let list = Command::new(env!("CARGO_BIN_EXE_kratt-v5"))
+        .args(["doctor", "--data-dir"])
+        .arg(&fixture.data)
+        .output()?;
+    assert!(String::from_utf8(list.stdout)?.contains(&format!("pid {pid}")));
+    let killed = Command::new(env!("CARGO_BIN_EXE_kratt-v5"))
+        .args(["doctor", "--data-dir"])
+        .arg(&fixture.data)
+        .arg("--kill")
+        .output()?;
+    assert!(killed.status.success());
+    let _ = sleeper.wait()?;
+    let after = Command::new(env!("CARGO_BIN_EXE_kratt-v5"))
+        .args(["doctor", "--data-dir"])
+        .arg(&fixture.data)
+        .output()?;
+    assert!(String::from_utf8(after.stdout)?.is_empty());
+    Ok(())
+}
+
+fn require_ps() -> TestResult<()> {
+    let output = match Command::new("ps").args(["-axo", "pid="]).output() {
+        Ok(output) => output,
+        Err(error) => {
+            return Err(format!("ps is required; rerun with process-table access: {error}").into());
+        }
+    };
+    assert!(
+        output.status.success(),
+        "ps is required; rerun with process-table access"
+    );
+    Ok(())
+}
+
+fn assert_reported_pid(entries: &[Value], pid: u32) {
+    let mut reported = false;
+    for entry in entries {
+        if entry["pid"] == pid {
+            reported = true;
+        }
+    }
+    assert!(reported, "spinner pid must be reported");
 }

@@ -47,9 +47,9 @@ requests permission ([v1 tool-call contract](https://agentclientprotocol.com/pro
 The Codex launch selects read-only when write roots are empty, otherwise
 workspace-write, with on-request approvals; the runner never selects full access.
 After session setup, an advertised mode is selected from the policy: commands
-or network allowed → `agent`; otherwise empty write roots → `read-only`;
+or network allowed → `workspace-write`; otherwise empty write roots → `read-only`;
 otherwise keep the adapter default. `policy.agent_mode` overrides that choice,
-and `--mode <id>` overrides both. Full-access modes fail the run. If the adapter
+and `--mode <id>` overrides both. `agent` and full-access modes fail because they bypass the runner policy. If the adapter
 has no mode config option, the runner records that and continues.
 Client filesystem/terminal capabilities stay disabled.
 Live adapter sandbox behaviour, including individual command escalation, needs
@@ -92,6 +92,14 @@ The event log records raw JSON-RPC lines both ways, including unknown fields,
 plus permission decisions/rules and adapter stderr. Events may contain source
 or secrets, so keep any custom data root outside the vault and its sync paths.
 The runner does not change the vault's ignore rules.
+
+Process usage is sampled every five seconds by default. `--sample-secs`,
+`--spin-cpu` and `--spin-secs` set the interval and spinning thresholds.
+`status.json` records peak descendant CPU and memory, spinning/reaped process
+lists, summed prompt usage and the last quota metadata. Each run also writes
+`pids.json` with process identities. `kratt-v5 doctor [--data-dir <dir>]
+[--kill]` reports matching live processes from past runs; `--kill` terminates
+them after a grace period.
 
 Agent conventions and verification commands live in [AGENTS.md](AGENTS.md).
 Tests use `tests/fake_agent.py` (Python 3) through the documented `--adapter`

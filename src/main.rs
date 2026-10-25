@@ -6,6 +6,7 @@ mod configuration; // Advertised mode, model and effort selection
 mod events; // Full bidirectional wire log and permission audit
 mod git; // Before/after repository diff snapshots
 mod policy; // Per-brief permission matching and path confinement
+mod processes; // Process table snapshots, tracking, spinning and cleanup
 mod runner; // Run lifetime, watchdog, cancellation and artifacts
 mod status; // State transitions and atomic status/handover publication
 mod turns; // Same-session continuations after policy rejection
@@ -21,12 +22,20 @@ struct Mode {
     run: fn(&[String]) -> MainResult<()>,
 }
 
-const MODES: &[Mode] = &[Mode {
-    name: "run",
-    arguments: "<brief.md> --repo <dir>",
-    summary: "Run one brief through ACP v1 and write its handover, status and events",
-    run: run_brief,
-}];
+const MODES: &[Mode] = &[
+    Mode {
+        name: "run",
+        arguments: "<brief.md> --repo <dir>",
+        summary: "Run one brief through ACP v1 and write its handover, status and events",
+        run: run_brief,
+    },
+    Mode {
+        name: "doctor",
+        arguments: "[--data-dir <dir>] [--kill]",
+        summary: "Find and optionally stop processes left by previous runs",
+        run: processes::doctor,
+    },
+];
 
 fn main() -> MainResult<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();

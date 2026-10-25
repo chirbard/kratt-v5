@@ -46,14 +46,22 @@ fn policy_selects_mode_and_preserves_the_adapter_default() -> TestResult<()> {
     for (policy, expected, requested) in [
         ("", "workspace-write", false),
         ("  allow_write: []\n", "read-only", true),
-        ("  allow_commands: ['git commit']\n", "agent", true),
-        ("  allow_network: true\n", "agent", true),
         (
-            "  allow_write: []\n  allow_commands: ['git commit']\n",
-            "agent",
+            "  allow_commands: ['git commit']\n",
+            "workspace-write",
             true,
         ),
-        ("  allow_write: []\n  allow_network: true\n", "agent", true),
+        ("  allow_network: true\n", "workspace-write", true),
+        (
+            "  allow_write: []\n  allow_commands: ['git commit']\n",
+            "workspace-write",
+            true,
+        ),
+        (
+            "  allow_write: []\n  allow_network: true\n",
+            "workspace-write",
+            true,
+        ),
     ] {
         let fixture = Fixture::new()?;
         if policy.is_empty() {
@@ -133,10 +141,22 @@ fn full_access_overrides_fail_even_without_an_advertised_option() -> TestResult<
 }
 
 #[test]
+fn agent_cli_mode_is_refused_before_prompt() -> TestResult<()> {
+    let fixture = Fixture::new()?;
+    assert!(
+        !run(fixture.command("stop-end_turn").args(["--mode", "agent"]))?
+            .status
+            .success()
+    );
+    assert_no_prompt(&fixture, "mode \"agent\" is forbidden")?;
+    Ok(())
+}
+
+#[test]
 fn unsafe_defaults_and_unapplied_or_unsupported_modes_fail() -> TestResult<()> {
     for (scenario, mode, error) in [
         ("unsafe-default", "read-only", "full-access mode"),
-        ("ignore-mode", "agent", "did not apply requested mode"),
+        ("ignore-mode", "read-only", "did not apply requested mode"),
         ("stop-end_turn", "unknown", "did not advertise mode value"),
     ] {
         let fixture = Fixture::new()?;

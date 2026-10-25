@@ -59,6 +59,9 @@ fn rejection_continues_same_session_to_done_with_last_handover() -> TestResult<(
     fixture.assert_finished("done")?;
     assert_eq!(fixture.status()?["stop_reason"], "end_turn");
     assert_turns(&fixture, 2)?;
+    assert_eq!(fixture.status()?["usage"]["total"], 20);
+    assert_eq!(fixture.status()?["usage"]["cached_read"], 2);
+    assert_eq!(fixture.status()?["quota"]["left"], 6);
     assert_rejections(&fixture, 1)?;
     let handover = fs::read_to_string(&fixture.handover)?;
     assert!(handover.starts_with("Last turn handover.\n"));

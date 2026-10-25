@@ -21,13 +21,17 @@ pub struct Outcome {
     pub detail: Option<String>,
 }
 
+pub fn validate_mode(mode: &str) -> MainResult<()> {
+    configuration::validate_mode(mode)
+}
+
 pub async fn connect(options: &Options, brief: Brief, shared: &Shared) -> MainResult<Outcome> {
     if let Some(mode) = &options.mode {
         configuration::validate_mode(mode)?;
     }
     let logging = shared.clone();
     let process = options
-        .process(brief.policy.allow_write.is_empty())
+        .process(options.mode.as_deref() == Some("read-only"))
         .with_debug(move |line, direction| {
             observe(line, direction, &logging);
         });
@@ -50,6 +54,7 @@ pub async fn connect(options: &Options, brief: Brief, shared: &Shared) -> MainRe
         )
         .connect_with(process, |connection: ConnectionTo<Agent>| async move {
             *output = Some(drive(&connection, options, brief.text, shared).await);
+            rpc(capture_processes(shared))?;
             Ok(())
         })
         .await?;
@@ -57,6 +62,14 @@ pub async fn connect(options: &Options, brief: Brief, shared: &Shared) -> MainRe
         Some(outcome) => outcome,
         None => Err("ACP connection closed before starting a turn".into()),
     }
+}
+
+fn capture_processes(shared: &Shared) -> MainResult<()> {
+    match crate::processes::snapshot() {
+        Ok(table) => events::lock(shared)?.final_process_table = table,
+        Err(error) => events::lock(shared)?.error = Some(error.to_string()),
+    }
+    Ok(())
 }
 
 // Capture streamed state at the wire boundary: a crashing process can end the

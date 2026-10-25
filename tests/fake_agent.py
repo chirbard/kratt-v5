@@ -7,6 +7,7 @@ import select
 import subprocess
 import sys
 import time
+import signal
 
 SCENARIO, STATUS_PATH = sys.argv[1:]
 SESSION = "fake-session"
@@ -104,6 +105,12 @@ def descendant():
     subprocess.Popen([sys.executable, "-c", child_code])
 
 
+def detached_spinner():
+    child_code = "import time; x=0\nwhile True: x+=1"
+    child = subprocess.Popen([sys.executable, "-c", child_code], start_new_session=True)
+    Path("spinner.pid").write_text(str(child.pid))
+
+
 def hang(total=False):
     descendant()
     while True:
@@ -143,14 +150,14 @@ def continued_prompt(request, turn):
     if SCENARIO == "continue-limit" or turn <= limit:
         permission(codex=True)
         text(f"Cancelled turn {turn}.\n")
-        result(request, {"stopReason": "cancelled"})
+        result(request, {"stopReason": "cancelled", "usage": usage(turn), "_meta": {"quota": {"left": 8 - turn}}})
         return False
     if SCENARIO == "continue-empty":
-        result(request, {"stopReason": "end_turn"})
+        result(request, {"stopReason": "end_turn", "usage": usage(turn), "_meta": {"quota": {"left": 8}}})
         return True
     text("Last turn handover.\n")
     stop = "cancelled" if SCENARIO == "continue-stale" else "end_turn"
-    result(request, {"stopReason": stop})
+    result(request, {"stopReason": stop, "usage": usage(turn), "_meta": {"quota": {"left": 8 - turn}}})
     return True
 
 
@@ -183,10 +190,20 @@ def prompt(request, turn):
     if SCENARIO == "delay":
         time.sleep(0.4)
     stop = SCENARIO.removeprefix("stop-") if SCENARIO.startswith("stop-") else "end_turn"
-    result(request, {"stopReason": stop, "_meta": {"wire-sentinel": "preserve me"}})
+    if SCENARIO == "spin":
+        detached_spinner()
+        # With 1s samples and --spin-secs 2, allow startup plus five samples.
+        # Keep the turn open well beyond the detection window.
+        time.sleep(6)
+    result(request, {"stopReason": stop, "usage": usage(turn), "_meta": {"wire-sentinel": "preserve me", "quota": {"left": 8 - turn}}})
     if SCENARIO == "after-output":
         hang()
     return True
+
+
+def usage(turn):
+    return {"totalTokens": 10, "inputTokens": 4, "cachedReadTokens": 1,
+            "outputTokens": 5, "thoughtTokens": 2}
 
 
 def main():

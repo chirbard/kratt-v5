@@ -16,6 +16,9 @@ pub const FLAGS: &str = "\nFlags:\n\
   --total-limit-secs <n>       Whole-run deadline (default: 1800)\n\
   --idle-limit-secs <n>        No session/update deadline (default: 300)\n\
   --cancel-grace-secs <n>      Grace before process-tree kill (default: 3)\n\
+  --sample-secs <n>            Process sampling interval (default: 5)\n\
+  --spin-cpu <n>               Spinning CPU threshold (default: 90)\n\
+  --spin-secs <n>              Spinning duration threshold (default: 180)\n\
   --adapter <executable>      Override adapter for testing; no shell\n\
   --adapter-arg <arg>         Repeat for each override argument\n\
   -h, --help                 Print modes and flags\n";
@@ -33,6 +36,9 @@ pub struct Options {
     pub total: Duration,
     pub idle: Duration,
     pub grace: Duration,
+    pub sample: Duration,
+    pub spin_cpu: f32,
+    pub spin: Duration,
     pub adapter: Option<String>,
     pub adapter_args: Vec<String>,
 }
@@ -66,6 +72,9 @@ impl Options {
             total: Duration::from_secs(1800),
             idle: Duration::from_secs(300),
             grace: Duration::from_secs(3),
+            sample: Duration::from_secs(5),
+            spin_cpu: 90.0,
+            spin: Duration::from_secs(180),
             adapter: None,
             adapter_args: Vec::new(),
         }
@@ -83,6 +92,9 @@ impl Options {
             "--total-limit-secs" => self.total = seconds(value)?,
             "--idle-limit-secs" => self.idle = seconds(value)?,
             "--cancel-grace-secs" => self.grace = seconds(value)?,
+            "--sample-secs" => self.sample = seconds(value)?,
+            "--spin-secs" => self.spin = seconds(value)?,
+            "--spin-cpu" => self.spin_cpu = value.parse()?,
             "--adapter" => self.adapter = Some(value.into()),
             "--adapter-arg" => self.adapter_args.push(value.into()),
             _ => return Err(format!("unknown flag {flag:?}; see --help").into()),
@@ -93,6 +105,9 @@ impl Options {
     fn validate(&mut self) -> MainResult<()> {
         if self.repo.as_os_str().is_empty() {
             return Err("--repo is required".into());
+        }
+        if !(0.0..=100.0).contains(&self.spin_cpu) {
+            return Err("--spin-cpu must be between 0 and 100".into());
         }
         if self.agent != "codex" && self.agent != "claude" {
             return Err("--agent must be codex or claude".into());

@@ -39,7 +39,7 @@ impl Policy {
             return Some(mode.clone());
         }
         if !self.allow_commands.is_empty() || self.allow_network {
-            return Some("agent".into());
+            return Some("workspace-write".into());
         }
         if self.allow_write.is_empty() {
             return Some("read-only".into());
@@ -250,10 +250,10 @@ mod tests {
         policy.allow_write.clear();
         assert_eq!(policy.mode().as_deref(), Some("read-only"));
         policy.allow_commands.push("cargo".into());
-        assert_eq!(policy.mode().as_deref(), Some("agent"));
+        assert_eq!(policy.mode().as_deref(), Some("workspace-write"));
         policy.allow_commands.clear();
         policy.allow_network = true;
-        assert_eq!(policy.mode().as_deref(), Some("agent"));
+        assert_eq!(policy.mode().as_deref(), Some("workspace-write"));
         policy.agent_mode = Some("workspace-write".into());
         assert_eq!(policy.mode().as_deref(), Some("workspace-write"));
     }

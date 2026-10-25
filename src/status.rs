@@ -8,6 +8,7 @@ use crate::cli::Options;
 use crate::events::{self, Journal};
 use crate::git::Snapshot;
 use crate::policy::Policy;
+use crate::processes::ResourceStatus;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +38,9 @@ pub struct Status {
     pub permission_decisions: usize,
     pub diff_stat: DiffStat,
     pub events_path: PathBuf,
+    pub resources: ResourceStatus,
+    pub usage: events::Usage,
+    pub quota: serde_json::Value,
     pub error: Option<String>,
 }
 
@@ -76,6 +80,9 @@ impl Status {
             },
             events_path,
             error: None,
+            resources: ResourceStatus::default(),
+            usage: events::Usage::default(),
+            quota: serde_json::Value::Null,
         }
     }
 
@@ -92,6 +99,11 @@ impl Status {
     pub fn write(&self, path: &Path) -> MainResult<()> {
         atomic_write(path, &serde_json::to_vec_pretty(self)?)
     }
+
+    pub fn collect_journal(&mut self, journal: &Journal) {
+        self.usage = journal.usage.clone();
+        self.quota = journal.quota.clone();
+    }
 }
 
 pub fn handover(path: &Path, journal: &Journal, status: &Status) -> MainResult<()> {
@@ -102,6 +114,22 @@ pub fn handover(path: &Path, journal: &Journal, status: &Status) -> MainResult<(
     }
     if let Some(error) = &status.error {
         text.push_str(&format!("\nRunner detail: {error}\n"));
+    }
+    if !status.resources.spinning.is_empty() || !status.resources.reaped.is_empty() {
+        text.push_str("\n## Processes\n");
+        for process in &status.resources.spinning {
+            text.push_str(&format!(
+                "\n- Spinning pid {} ({:.1}% CPU for {}s): `{}`",
+                process.pid, process.cpu_percent, process.seconds, process.command
+            ));
+        }
+        for process in &status.resources.reaped {
+            text.push_str(&format!(
+                "\n- Reaped pid {}: `{}`",
+                process.pid, process.command
+            ));
+        }
+        text.push('\n');
     }
     let mut heading = false;
     for decision in &journal.decisions {

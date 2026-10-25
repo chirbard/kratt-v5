@@ -100,8 +100,16 @@ fn verify(config: &Value, category: &str, requested: &str) -> MainResult<()> {
 }
 
 pub fn validate_mode(mode: &str) -> MainResult<()> {
+    if mode == "agent" {
+        return Err(
+            format!("mode {mode:?} is forbidden because it bypasses the runner policy").into(),
+        );
+    }
     if mode == "full-access" || mode.ends_with("-full-access") {
-        return Err(format!("full-access mode {mode:?} is forbidden by the runner").into());
+        return Err(format!(
+            "full-access mode {mode:?} is forbidden because full access bypasses the runner policy"
+        )
+        .into());
     }
     Ok(())
 }
