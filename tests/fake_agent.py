@@ -340,6 +340,23 @@ def prompt(request, turn):
     assert isinstance(status["policy"]["allow_network"], bool), status
     assert request["params"]["sessionId"] == SESSION
     assert "policy:" not in request["params"]["prompt"][0]["text"]
+    if SCENARIO.startswith("reply-"):
+        memory = Path(STATUS_PATH).with_name("fake-memory.json")
+        previous = json.loads(memory.read_text())
+        text(f"Remembered: {previous['message']}; session {SESSION}\n")
+        previous["message"] = request["params"]["prompt"][0]["text"]
+        memory.write_text(json.dumps(previous))
+        if SCENARIO == "reply-stall" and previous["reopened"]:
+            text("Partial answer before reply stall.\n")
+            hang()
+        if SCENARIO == "reply-policy":
+            send({"id": "reply-permission", "method": "session/request_permission",
+                  "params": {"sessionId": SESSION, "toolCall": {"toolCallId": "reply-tool", "kind": "execute", "rawInput": {"command": "git push"}},
+                             "options": [{"optionId": "yes", "kind": "allow_once", "name": "Yes"}, {"optionId": "no", "kind": "reject_once", "name": "No"}]}})
+            outcome = json.loads(sys.stdin.readline())["result"]["outcome"]
+            text(f"Permission: {outcome}\n")
+        result(request, {"stopReason": "end_turn", "usage": usage(turn)})
+        return True
     update("agent_thought_chunk", content={"type": "text", "text": "Private reasoning."})
     if SCENARIO.startswith("continue-"):
         return continued_prompt(request, turn)
@@ -376,6 +393,14 @@ def usage(turn):
             "outputTokens": 5, "thoughtTokens": 2}
 
 
+def capabilities():
+    if SCENARIO == "reply-load":
+        return {"loadSession": True}
+    if SCENARIO.startswith("reply-") and SCENARIO != "reply-neither":
+        return {"loadSession": True, "sessionCapabilities": {"resume": {}}}
+    return {}
+
+
 def main():
     turn = 0
     for line in sys.stdin:
@@ -387,14 +412,29 @@ def main():
             if SCENARIO == "setup-stall":
                 hang()
             result(request, {"protocolVersion": 2 if SCENARIO == "v2" else 1,
-                             "agentCapabilities": {}, "authMethods": [],
+                             "agentCapabilities": capabilities(), "authMethods": [],
                              "agentInfo": {"name": "kratt-fake", "version": "1"}})
         elif method == "session/new":
             cwd = request["params"]["cwd"]
             assert Path(cwd).is_absolute()
             assert request["params"]["mcpServers"] == []
             os.chdir(cwd)
+            if SCENARIO.startswith("reply-"):
+                Path(STATUS_PATH).with_name("fake-memory.json").write_text(json.dumps({"message": "first turn", "reopened": False}))
             result(request, {"sessionId": SESSION, "configOptions": OPTIONS})
+        elif method in ("session/resume", "session/load"):
+            assert request["params"]["sessionId"] == SESSION
+            # SDK resume omits empty optional mcpServers; load sends [].
+            assert request["params"].get("mcpServers", []) == []
+            os.chdir(request["params"]["cwd"])
+            assert Path(STATUS_PATH).with_name("fake-memory.json").exists()
+            memory = Path(STATUS_PATH).with_name("fake-memory.json")
+            previous = json.loads(memory.read_text())
+            previous["reopened"] = True
+            memory.write_text(json.dumps(previous))
+            if method == "session/load":
+                text("REPLAY MUST STAY OUT OF HANDOVER\n")
+            result(request, {"configOptions": OPTIONS})
         elif method == "session/set_config_option":
             params = request["params"]
             option = next(option for option in OPTIONS if option["id"] == params["configId"])

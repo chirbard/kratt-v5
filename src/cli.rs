@@ -26,6 +26,8 @@ pub const FLAGS: &str = "\nFlags:\n\
 #[derive(Clone)]
 pub struct Options {
     pub brief: PathBuf,
+    pub run_name: Option<std::ffi::OsString>,
+    pub session_id: Option<String>,
     pub repo: PathBuf,
     pub agent: String,
     pub effort: Option<String>,
@@ -44,6 +46,61 @@ pub struct Options {
 }
 
 impl Options {
+    pub fn reply(
+        status_path: PathBuf,
+        message: PathBuf,
+        flags: &[String],
+    ) -> MainResult<(Self, PathBuf)> {
+        let status_path = status_path.canonicalize()?;
+        let status: crate::status::Status = serde_json::from_slice(&std::fs::read(&status_path)?)?;
+        if status.state == crate::status::State::Running {
+            return Err("cannot reply to a running status".into());
+        }
+        let mut options = Self::defaults(message);
+        options.agent = status.agent;
+        options.repo = status.repo;
+        options.session_id = Some(status.session_id.ok_or("status missing session id")?);
+        options.model = status.model;
+        options.effort = status.effort;
+        options.mode = status.mode;
+        options.adapter = status.adapter;
+        options.adapter_args = status.adapter_args;
+        if options.adapter.is_none() && status.adapter_version == "override (unverified)" {
+            return Err("status does not record the override adapter executable".into());
+        }
+        let directory = status_path.parent().ok_or("invalid status path")?;
+        options.out = directory
+            .parent()
+            .ok_or("invalid status path")?
+            .parent()
+            .ok_or("invalid status path")?
+            .into();
+        let events = status.events_path.parent().ok_or("invalid events path")?;
+        options.data_dir = events
+            .parent()
+            .ok_or("invalid events path")?
+            .parent()
+            .ok_or("invalid events path")?
+            .into();
+        options.run_name = Some(directory.file_name().ok_or("invalid run name")?.into());
+        options.reply_flags(flags)?;
+        options.validate()?;
+        Ok((options, status_path))
+    }
+
+    fn reply_flags(&mut self, flags: &[String]) -> MainResult<()> {
+        for pair in flags.chunks(2) {
+            let [flag, value] = pair else {
+                return Err("missing reply flag value".into());
+            };
+            if !["--idle-limit-secs", "--total-limit-secs"].contains(&flag.as_str()) {
+                return Err(format!("unsupported reply flag {flag}").into());
+            }
+            self.set(flag, value)?;
+        }
+        Ok(())
+    }
+
     pub fn parse(arguments: &[String]) -> MainResult<Self> {
         let Some(brief) = arguments.first() else {
             return Err("run requires <brief.md>; see --help".into());
@@ -62,6 +119,8 @@ impl Options {
     fn defaults(brief: PathBuf) -> Self {
         Self {
             brief,
+            session_id: None,
+            run_name: None,
             repo: PathBuf::new(),
             agent: "codex".into(),
             effort: None,
@@ -113,6 +172,7 @@ impl Options {
             return Err("--agent must be codex or claude".into());
         }
         if let Some(effort) = &self.effort
+            && self.session_id.is_none()
             && !["low", "medium", "high"].contains(&effort.as_str())
         {
             return Err("--effort must be low, medium or high".into());

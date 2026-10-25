@@ -581,3 +581,6 @@ fn assert_reported_pid(entries: &[Value], pid: u32) {
     }
     assert!(reported, "spinner pid must be reported");
 }
+
+#[path = "runner/reply.rs"]
+mod reply;

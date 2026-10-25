@@ -7,7 +7,8 @@ mod events; // Full bidirectional wire log and permission audit
 mod git; // Before/after repository diff snapshots
 mod policy; // Per-brief permission matching and path confinement
 mod processes; // Process table snapshots, tracking, spinning and cleanup
-mod runner; // Run lifetime, watchdog, cancellation and artifacts
+mod reply; // Reopened session lifetime and cumulative turn artifacts
+mod runner; // Run and reply lifetime, watchdog, cancellation and artifacts
 mod status; // State transitions and atomic status/handover publication
 mod turns; // Same-session continuations after policy rejection
 
@@ -35,6 +36,12 @@ const MODES: &[Mode] = &[
         summary: "Find and optionally stop processes left by previous runs",
         run: processes::doctor,
     },
+    Mode {
+        name: "reply",
+        arguments: "<status.json> <message.md>",
+        summary: "Continue an existing ACP session",
+        run: reply_message,
+    },
 ];
 
 fn main() -> MainResult<()> {
@@ -53,6 +60,21 @@ fn main() -> MainResult<()> {
         }
     }
     Err(format!("unknown mode {first:?}; see --help").into())
+}
+
+fn reply_message(arguments: &[String]) -> MainResult<()> {
+    if arguments.len() < 2 {
+        return Err("reply requires <status.json> <message.md>; see --help".into());
+    }
+    let (options, status) = cli::Options::reply(
+        arguments[0].clone().into(),
+        arguments[1].clone().into(),
+        &arguments[2..],
+    )?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(reply::run(options, status))
 }
 
 fn run_brief(arguments: &[String]) -> MainResult<()> {

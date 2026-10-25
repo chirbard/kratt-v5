@@ -114,3 +114,13 @@ needed for the suite. The implementation starts from the official SDK's
 with policy-based decisions replacing its approve-all callback.
 `LICENSES/Apache-2.0.txt` preserves the upstream example's license with the
 adapted code; it is third-party license text, not generated run data.
+
+## Follow-ups
+
+Continue a completed run with `kratt-v5 reply runs/task/status.json message.md`.
+Replies retain its adapter, model, effort, mode and policy. A message's explicit
+frontmatter policy replaces the stored policy. Only `--idle-limit-secs` and
+`--total-limit-secs` may be overridden.
+
+Each reply appends to the original event log, writes `handovers/task-reply-N.md`,
+and updates the same status with turn history, cumulative usage and last-turn usage.

@@ -39,6 +39,7 @@ pub async fn connect(options: &Options, brief: Brief, shared: &Shared) -> MainRe
     let permissions = shared.clone();
     let repo = options.repo.clone();
     let policy = brief.policy;
+    let session_id = options.session_id.clone();
     let mut outcome = None;
     let output = &mut outcome;
     agent_client_protocol::Client
@@ -54,7 +55,7 @@ pub async fn connect(options: &Options, brief: Brief, shared: &Shared) -> MainRe
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(process, |connection: ConnectionTo<Agent>| async move {
-            *output = Some(drive(&connection, options, brief.text, shared).await);
+            *output = Some(drive(&connection, options, brief.text, session_id, shared).await);
             rpc(capture_processes(shared))?;
             Ok(())
         })
@@ -113,6 +114,9 @@ fn update(notification: SessionNotification, agent: &str, shared: &Shared) -> Ma
         return Ok(());
     }
     journal.last_update = Instant::now();
+    if journal.replaying {
+        return Ok(());
+    }
     match update["sessionUpdate"].as_str() {
         Some("agent_message_chunk") => {
             if !journal.message_open {
@@ -175,26 +179,77 @@ async fn flow(
     connection: &ConnectionTo<Agent>,
     options: &Options,
     text: String,
+    session_id: Option<String>,
     shared: &Shared,
 ) -> MainResult<Outcome> {
-    let response = new_session(connection, options).await?;
-    let session = response.session_id.clone();
+    let (session, response) = match session_id {
+        Some(session) => (
+            session.clone().into(),
+            reopen_session(connection, options, &session, shared).await?,
+        ),
+        None => {
+            let response = new_session(connection, options).await?;
+            (response.session_id.clone(), serde_json::to_value(response)?)
+        }
+    };
     events::lock(shared)?.session = Some(session.clone());
-    configuration::apply(
-        connection,
-        &session,
-        serde_json::to_value(response)?,
-        options,
-        shared,
-    )
-    .await?;
+    configuration::apply(connection, &session, response, options, shared).await?;
     crate::turns::run(connection, session, text, shared).await
 }
 
-async fn new_session(
+async fn reopen_session(
     connection: &ConnectionTo<Agent>,
     options: &Options,
-) -> MainResult<agent_client_protocol::schema::v1::NewSessionResponse> {
+    session: &str,
+    shared: &Shared,
+) -> MainResult<serde_json::Value> {
+    {
+        let mut journal = events::lock(shared)?;
+        journal.session = Some(session.to_owned().into());
+        journal.replaying = true;
+    }
+    let value = initialize(connection).await?;
+    let method = reopen_method(&value["agentCapabilities"])?;
+    let response = if method == "resume" {
+        serde_json::to_value(
+            connection
+                .send_request(
+                    agent_client_protocol::schema::v1::ResumeSessionRequest::new(
+                        session.to_owned(),
+                        &options.repo,
+                    ),
+                )
+                .block_task()
+                .await?,
+        )?
+    } else {
+        serde_json::to_value(
+            connection
+                .send_request(agent_client_protocol::schema::v1::LoadSessionRequest::new(
+                    session.to_owned(),
+                    &options.repo,
+                ))
+                .block_task()
+                .await?,
+        )?
+    };
+    events::lock(shared)?.replaying = false;
+    let mut response = response;
+    response["sessionId"] = json!(session);
+    Ok(response)
+}
+
+fn reopen_method(caps: &serde_json::Value) -> MainResult<&'static str> {
+    if !caps["sessionCapabilities"]["resume"].is_null() {
+        return Ok("resume");
+    }
+    if caps["loadSession"] == true {
+        return Ok("load");
+    }
+    Err("agent can't reopen sessions".into())
+}
+
+async fn initialize(connection: &ConnectionTo<Agent>) -> MainResult<serde_json::Value> {
     let initialized = connection
         .send_request(InitializeRequest::new(ProtocolVersion::V1))
         .block_task()
@@ -202,6 +257,14 @@ async fn new_session(
     if initialized.protocol_version != ProtocolVersion::V1 {
         return Err("agent did not negotiate ACP v1".into());
     }
+    Ok(serde_json::to_value(initialized)?)
+}
+
+async fn new_session(
+    connection: &ConnectionTo<Agent>,
+    options: &Options,
+) -> MainResult<agent_client_protocol::schema::v1::NewSessionResponse> {
+    initialize(connection).await?;
     let response = connection
         .send_request(NewSessionRequest::new(options.repo.clone()))
         .block_task()
@@ -213,9 +276,10 @@ async fn drive(
     connection: &ConnectionTo<Agent>,
     options: &Options,
     text: String,
+    session_id: Option<String>,
     shared: &Shared,
 ) -> MainResult<Outcome> {
-    let turn = flow(connection, options, text, shared);
+    let turn = flow(connection, options, text, session_id, shared);
     tokio::pin!(turn);
     let (state, detail) = tokio::select! {
         result = &mut turn => return result,
@@ -264,4 +328,22 @@ fn cancel(connection: &ConnectionTo<Agent>, shared: &Shared) -> MainResult<()> {
     }
     journal.record(json!({"type":"cancellation", "reason":"runner deadline or interrupt"}));
     journal.check()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reopen_method;
+    use crate::MainResult;
+    use serde_json::json;
+
+    #[test]
+    fn resume_takes_precedence_over_load_and_neither_fails() -> MainResult<()> {
+        assert_eq!(
+            reopen_method(&json!({"sessionCapabilities":{"resume":{}},"loadSession":true}))?,
+            "resume"
+        );
+        assert_eq!(reopen_method(&json!({"loadSession":true}))?, "load");
+        assert!(reopen_method(&json!({})).is_err());
+        Ok(())
+    }
 }

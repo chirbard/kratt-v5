@@ -19,6 +19,7 @@ pub struct Journal {
     pub last_update: Instant,
     pub text: String,
     pub message_open: bool,
+    pub replaying: bool,
     pub tools: HashMap<String, Value>,
     pub decisions: Vec<Decision>,
     pub session: Option<SessionId>,
@@ -36,13 +37,23 @@ pub struct Journal {
     pub pending_prompts: HashSet<String>,
 }
 
-#[derive(Clone, Default, serde::Serialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Usage {
     pub total: u64,
     pub input: u64,
     pub cached_read: u64,
     pub output: u64,
     pub thought: u64,
+}
+
+impl Usage {
+    pub fn add(&mut self, other: &Self) {
+        self.total += other.total;
+        self.input += other.input;
+        self.cached_read += other.cached_read;
+        self.output += other.output;
+        self.thought += other.thought;
+    }
 }
 
 impl Journal {
@@ -57,6 +68,7 @@ impl Journal {
             last_update: Instant::now(),
             text: String::new(),
             message_open: false,
+            replaying: false,
             tools: HashMap::new(),
             decisions: Vec::new(),
             session: None,
@@ -70,6 +82,32 @@ impl Journal {
             error: None,
             final_process_table: Vec::new(),
             usage: Usage::default(),
+            quota: Value::Null,
+            pending_prompts: HashSet::new(),
+        })))
+    }
+
+    pub fn append(path: &Path, usage: Usage) -> MainResult<Shared> {
+        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        Ok(Arc::new(Mutex::new(Self {
+            file,
+            last_update: Instant::now(),
+            text: String::new(),
+            message_open: false,
+            replaying: false,
+            tools: HashMap::new(),
+            decisions: Vec::new(),
+            session: None,
+            model: None,
+            effort: None,
+            mode: None,
+            mode_supported: None,
+            cancelling: false,
+            termination: None,
+            completion_reason: None,
+            error: None,
+            final_process_table: Vec::new(),
+            usage,
             quota: Value::Null,
             pending_prompts: HashSet::new(),
         })))

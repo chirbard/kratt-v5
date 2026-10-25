@@ -20,7 +20,7 @@ pub struct ProcInfo {
     pub command: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Spinning {
     pub pid: u32,
     pub command: String,
@@ -28,7 +28,7 @@ pub struct Spinning {
     pub seconds: u64,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ResourceStatus {
     pub peak_cpu_percent: f32,
     pub peak_rss_mb: f32,
@@ -36,7 +36,7 @@ pub struct ResourceStatus {
     pub reaped: Vec<Reaped>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Reaped {
     pub pid: u32,
     pub command: String,

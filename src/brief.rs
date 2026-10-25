@@ -6,12 +6,13 @@ use crate::policy::Policy;
 pub struct Brief {
     pub text: String,
     pub policy: Policy,
+    pub has_policy: bool,
 }
 
 #[derive(Default, Deserialize)]
 struct Frontmatter {
     #[serde(default)]
-    policy: Policy,
+    policy: Option<Policy>,
 }
 
 pub fn parse(markdown: &str) -> MainResult<Brief> {
@@ -21,6 +22,7 @@ pub fn parse(markdown: &str) -> MainResult<Brief> {
         return Ok(Brief {
             text: markdown.into(),
             policy: Policy::default(),
+            has_policy: false,
         });
     };
     let mut yaml = String::new();
@@ -32,9 +34,15 @@ pub fn parse(markdown: &str) -> MainResult<Brief> {
             } else {
                 serde_yaml_ng::from_str(&yaml)?
             };
+            let mut policy = Policy::default();
+            let has_policy = metadata.policy.is_some();
+            if let Some(explicit) = metadata.policy {
+                policy = explicit;
+            }
             return Ok(Brief {
                 text: lines.collect(),
-                policy: metadata.policy,
+                has_policy,
+                policy,
             });
         }
         yaml.push_str(line);
@@ -45,6 +53,14 @@ pub fn parse(markdown: &str) -> MainResult<Brief> {
 mod tests {
     use super::parse;
     use crate::MainResult;
+
+    #[test]
+    fn only_explicit_policy_replaces_inherited_policy() -> MainResult<()> {
+        assert!(!parse("plain")?.has_policy);
+        assert!(!parse("---\ntitle: Metadata\n---\ntext")?.has_policy);
+        assert!(parse("---\r\npolicy: {}\r\n---\r\ntext")?.has_policy);
+        Ok(())
+    }
 
     #[test]
     fn defaults_and_explicit_read_only() -> MainResult<()> {

@@ -7,23 +7,23 @@ use crate::processes::{self, Tracker};
 use crate::status::{State, Status};
 use crate::{MainResult, brief, cli::Options, client, events, git, status};
 
-struct Artifacts {
-    directory: PathBuf,
-    handover: PathBuf,
+pub(crate) struct Artifacts {
+    pub(crate) directory: PathBuf,
+    pub(crate) handover: PathBuf,
     events: PathBuf,
     _lock: RunLock,
     _data_lock: RunLock,
 }
 
-struct RunLock {
+pub(crate) struct RunLock {
     path: PathBuf,
     _file: File,
 }
 
-struct WorkingDirectory(PathBuf);
+pub(crate) struct WorkingDirectory(PathBuf);
 
 impl RunLock {
-    fn acquire(path: PathBuf) -> MainResult<Self> {
+    pub(crate) fn acquire(path: PathBuf) -> MainResult<Self> {
         let file = OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -33,7 +33,7 @@ impl RunLock {
 }
 
 impl WorkingDirectory {
-    fn enter(path: &Path) -> MainResult<Self> {
+    pub(crate) fn enter(path: &Path) -> MainResult<Self> {
         let previous = std::env::current_dir()?;
         std::env::set_current_dir(path)?;
         Ok(Self(previous))
@@ -53,6 +53,33 @@ impl Drop for RunLock {
 }
 
 impl Artifacts {
+    pub(crate) fn reopen(path: &Path, status: &Status, number: usize) -> MainResult<Self> {
+        let directory = path.parent().ok_or("invalid status path")?.to_path_buf();
+        let name = directory
+            .file_name()
+            .ok_or("invalid run name")?
+            .to_string_lossy();
+        let root = directory
+            .parent()
+            .ok_or("invalid status path")?
+            .parent()
+            .ok_or("invalid status path")?;
+        let handover = root
+            .join("handovers")
+            .join(format!("{name}-reply-{number}.md"));
+        let lock = RunLock::acquire(directory.join("runner.lock"))?;
+        let events = status.events_path.clone();
+        let data = events.parent().ok_or("invalid events path")?;
+        let data_lock = RunLock::acquire(data.join("runner.lock"))?;
+        Ok(Self {
+            directory,
+            handover,
+            events,
+            _lock: lock,
+            _data_lock: data_lock,
+        })
+    }
+
     fn prepare(options: &Options) -> MainResult<Self> {
         let parent = &options.out;
         let Some(name) = options.brief.file_stem() else {
@@ -104,6 +131,7 @@ pub async fn run(mut options: Options) -> MainResult<()> {
     cleanup(&options, &shared, &mut tracker)?;
     status.resources = tracker.resources;
     finalize(&options, &artifacts, &shared, &mut status, result)?;
+    status.write(&artifacts.directory.join("status.json"))?;
     println!("{:?}: {}", status.state, artifacts.handover.display());
     if status.state != State::Done {
         return Err(format!(
@@ -116,7 +144,7 @@ pub async fn run(mut options: Options) -> MainResult<()> {
     Ok(())
 }
 
-async fn run_monitored(
+pub(crate) async fn run_monitored(
     options: &Options,
     brief: brief::Brief,
     shared: &Shared,
@@ -155,7 +183,7 @@ async fn run_monitored(
     }
 }
 
-fn cleanup(options: &Options, shared: &Shared, tracker: &mut Tracker) -> MainResult<()> {
+pub(crate) fn cleanup(options: &Options, shared: &Shared, tracker: &mut Tracker) -> MainResult<()> {
     if let Err(error) = processes::reap(tracker, options.grace) {
         events::lock(shared)?.error = Some(format!("process reaping failed: {error}"));
     }
@@ -166,8 +194,9 @@ fn cleanup(options: &Options, shared: &Shared, tracker: &mut Tracker) -> MainRes
 }
 
 fn write_pids(options: &Options, tracker: &Tracker) -> MainResult<()> {
-    let Some(name) = options.brief.file_stem() else {
-        return Err("brief has no name".into());
+    let name = match &options.run_name {
+        Some(name) => name.as_os_str(),
+        None => options.brief.file_stem().ok_or("brief has no name")?,
     };
     processes::write_pids(
         &options.data_dir.join("runs").join(name).join("pids.json"),
@@ -182,7 +211,7 @@ fn validate_mode(options: &Options) -> MainResult<()> {
     Ok(())
 }
 
-fn finalize(
+pub(crate) fn finalize(
     options: &Options,
     artifacts: &Artifacts,
     shared: &Shared,
@@ -222,12 +251,13 @@ fn finalize(
         status.state = State::Failed;
         status.error = Some(error.to_string());
     }
-    status.write(&artifacts.directory.join("status.json"))
+    Ok(())
 }
 
 fn apply_journal(status: &mut Status, journal: &events::Journal) {
     status.permission_decisions = journal.decisions.len();
     status.collect_journal(journal);
+    status.last_turn_usage = journal.usage.clone();
     status.model = journal.model.clone();
     status.effort = journal.effort.clone();
     status.mode = journal.mode.clone();

@@ -1,11 +1,11 @@
 use std::path::Path;
 use std::process::Command;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::MainResult;
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Snapshot {
     pub head: Option<String>,
     pub stat: String,

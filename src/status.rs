@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::MainResult;
 use crate::cli::Options;
@@ -10,7 +10,7 @@ use crate::git::Snapshot;
 use crate::policy::Policy;
 use crate::processes::ResourceStatus;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Running,
@@ -20,12 +20,16 @@ pub enum State {
     Cancelled,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Status {
     pub state: State,
     pub stop_reason: Option<String>,
     pub agent: String,
     pub adapter_version: String,
+    #[serde(default)]
+    pub adapter: Option<String>,
+    #[serde(default)]
+    pub adapter_args: Vec<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub mode: Option<String>,
@@ -41,10 +45,26 @@ pub struct Status {
     pub resources: ResourceStatus,
     pub usage: events::Usage,
     pub quota: serde_json::Value,
+    #[serde(default)]
+    pub last_turn_usage: events::Usage,
+    #[serde(default)]
+    pub turns: Vec<Turn>,
     pub error: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Turn {
+    pub kind: String,
+    #[serde(rename = "n")]
+    pub number: usize,
+    pub started: u128,
+    pub ended: u128,
+    pub stop_reason: Option<String>,
+    pub usage: events::Usage,
+    pub handover: PathBuf,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct DiffStat {
     pub before: Snapshot,
     pub after: Option<Snapshot>,
@@ -63,6 +83,8 @@ impl Status {
             stop_reason: None,
             agent: options.agent.clone(),
             adapter_version: options.version().into(),
+            adapter: options.adapter.clone(),
+            adapter_args: options.adapter_args.clone(),
             model: None,
             effort: None,
             mode: None,
@@ -83,6 +105,8 @@ impl Status {
             resources: ResourceStatus::default(),
             usage: events::Usage::default(),
             quota: serde_json::Value::Null,
+            last_turn_usage: events::Usage::default(),
+            turns: Vec::new(),
         }
     }
 
