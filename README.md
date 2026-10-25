@@ -1,0 +1,89 @@
+# kratt-v5
+
+One markdown brief → one ACP v1 turn → a handover, status and full wire log.
+Milestone 1 is a local runner; the architect supplies the brief and repository.
+
+```sh
+cargo build --release
+target/release/kratt-v5 run /absolute/path/brief.md --repo /absolute/path/repo --agent codex --effort high
+target/release/kratt-v5 --help
+```
+
+Requires Git, Node/npm (`npx`), and an existing adapter login or credentials in
+the environment. The runner launches exactly
+`@agentclientprotocol/codex-acp@2.2.2` or
+`@agentclientprotocol/claude-agent-acp@0.95.0`; it never launches a login UI.
+Authentication-required errors become failed runs; log in outside the runner.
+Model and effort are selected through advertised ACP config options. An
+unsupported explicit selection fails before prompting. Omitted selections use
+the adapter's advertised defaults; unknown values remain JSON `null`.
+
+An optional YAML block controls permission responses:
+
+```yaml
+---
+policy:
+  allow_commands: ["git commit", "git add", "bun run shots"]
+  allow_write: ["."]
+  allow_network: false
+---
+Write the brief here.
+```
+
+Without a policy, reads/searches/thinking are allowed, writes stay inside
+`--repo`, and other permission requests are rejected. `allow_write: []` makes
+a read-only permission policy. Write roots are relative to the repository
+(or explicit absolute paths); existing symlinks and `..` are resolved before
+matching every reported target. Missing targets or unknown actions are rejected.
+Command rules match an exact command or its whitespace-delimited argument
+prefix. Shell composition, substitution, redirection and escapes are rejected;
+complex commands need a separately named script. Explicitly allowed commands
+can themselves have side effects. Only offered `allow_once`/`reject_once`
+choices are used; when the required choice is absent the request is cancelled.
+Frontmatter is parsed locally and removed from the prompt.
+
+This mediates requests the adapter sends. ACP does not guarantee every action
+requests permission ([v1 tool-call contract](https://agentclientprotocol.com/protocol/v1/tool-calls#requesting-permission)).
+The Codex launch selects read-only when write roots are empty, otherwise
+workspace-write, with on-request approvals; the runner never selects full access.
+Client filesystem/terminal capabilities stay disabled.
+Live adapter sandbox behaviour, including individual command escalation, needs
+the architect's proof runs.
+
+For `/briefs/task.md`, outputs are `/briefs/handovers/task.md` and
+`/briefs/runs/task/status.json`. The wire log lives outside the vault at
+`~/.local/share/kratt-v5/runs/task/events.jsonl`; `status.json` records its
+absolute path. Use `--data-dir <dir>` to change the data root, for example
+`--data-dir /tmp/kratt-v5-test` for a synthetic run. Relative data roots resolve
+against the caller's working directory. Re-running the same brief replaces
+its artifacts; a lock prevents overlapping runs for that brief. After an
+uncatchable kill, inspect the process before removing a stale `runner.lock`.
+`status.json` is published atomically at start and finish. It records adapter,
+model/effort, Unix millisecond timestamps, decision count and Git snapshots:
+HEAD, diff stat and worktree paths before/after, plus the diff between commits.
+Untracked files appear in worktree paths; their contents are not included in
+Git's diff stat. The handover contains the last assistant message and all
+permission rejections. Failures retain partial output and runner details.
+
+Completion requires the prompt response. `end_turn` → `done`; `cancelled` →
+`cancelled`; token/request limits, refusals and protocol/process errors →
+`failed`. SIGINT requests cancellation. Total/idle deadlines default to 1800/300
+seconds and include session setup; idle means no valid `session/update` from
+this session. Expiry sends `session/cancel`, waits up to 3 seconds, then drops
+the SDK connection to kill its process group and records `stalled`. The SDK
+also bounds shutdown after a completed prompt, including adapters that keep
+running after output.
+
+The event log records raw JSON-RPC lines both ways, including unknown fields,
+plus permission decisions/rules and adapter stderr. Events may contain source
+or secrets, so keep any custom data root outside the vault and its sync paths.
+The runner does not change the vault's ignore rules.
+
+Agent conventions and verification commands live in [AGENTS.md](AGENTS.md).
+Tests use `tests/fake_agent.py` (Python 3) through the documented `--adapter`
+override; the override version is recorded as unverified. No live adapter is
+needed for the suite. The implementation starts from the official SDK's
+[yolo_one_shot_client.rs](https://github.com/agentclientprotocol/rust-sdk/blob/v3.5.0/src/agent-client-protocol/examples/yolo_one_shot_client.rs),
+with policy-based decisions replacing its approve-all callback.
+`LICENSES/Apache-2.0.txt` preserves the upstream example's license with the
+adapted code; it is third-party license text, not generated run data.

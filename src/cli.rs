@@ -1,0 +1,169 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use agent_client_protocol::{AcpAgent, AcpAgentConfig};
+
+use crate::MainResult;
+
+pub const FLAGS: &str = "\nFlags:\n\
+  --repo <dir>                 Required repository working directory\n\
+  --agent codex|claude         Adapter (default: codex)\n\
+  --effort low|medium|high     Select an advertised reasoning effort\n\
+  --model <id>                 Select an advertised model (default: agent's)\n\
+  --data-dir <dir>            Events root (default: ~/.local/share/kratt-v5)\n\
+  --total-limit-secs <n>       Whole-run deadline (default: 1800)\n\
+  --idle-limit-secs <n>        No session/update deadline (default: 300)\n\
+  --cancel-grace-secs <n>      Grace before process-tree kill (default: 3)\n\
+  --adapter <executable>      Override adapter for testing; no shell\n\
+  --adapter-arg <arg>         Repeat for each override argument\n\
+  -h, --help                 Print modes and flags\n";
+
+#[derive(Clone)]
+pub struct Options {
+    pub brief: PathBuf,
+    pub repo: PathBuf,
+    pub agent: String,
+    pub effort: Option<String>,
+    pub model: Option<String>,
+    pub data_dir: PathBuf,
+    pub total: Duration,
+    pub idle: Duration,
+    pub grace: Duration,
+    pub adapter: Option<String>,
+    pub adapter_args: Vec<String>,
+}
+
+impl Options {
+    pub fn parse(arguments: &[String]) -> MainResult<Self> {
+        let Some(brief) = arguments.first() else {
+            return Err("run requires <brief.md>; see --help".into());
+        };
+        let mut options = Self::defaults(PathBuf::from(brief));
+        for pair in arguments[1..].chunks(2) {
+            let [flag, value] = pair else {
+                return Err(format!("missing value for {}", pair[0]).into());
+            };
+            options.set(flag, value)?;
+        }
+        options.validate()?;
+        Ok(options)
+    }
+
+    fn defaults(brief: PathBuf) -> Self {
+        Self {
+            brief,
+            repo: PathBuf::new(),
+            agent: "codex".into(),
+            effort: None,
+            model: None,
+            data_dir: PathBuf::new(),
+            total: Duration::from_secs(1800),
+            idle: Duration::from_secs(300),
+            grace: Duration::from_secs(3),
+            adapter: None,
+            adapter_args: Vec::new(),
+        }
+    }
+
+    fn set(&mut self, flag: &str, value: &str) -> MainResult<()> {
+        match flag {
+            "--repo" => self.repo = value.into(),
+            "--agent" => self.agent = value.into(),
+            "--effort" => self.effort = Some(value.into()),
+            "--model" => self.model = Some(value.into()),
+            "--data-dir" => self.data_dir = value.into(),
+            "--total-limit-secs" => self.total = seconds(value)?,
+            "--idle-limit-secs" => self.idle = seconds(value)?,
+            "--cancel-grace-secs" => self.grace = seconds(value)?,
+            "--adapter" => self.adapter = Some(value.into()),
+            "--adapter-arg" => self.adapter_args.push(value.into()),
+            _ => return Err(format!("unknown flag {flag:?}; see --help").into()),
+        }
+        Ok(())
+    }
+
+    fn validate(&mut self) -> MainResult<()> {
+        if self.repo.as_os_str().is_empty() {
+            return Err("--repo is required".into());
+        }
+        if self.agent != "codex" && self.agent != "claude" {
+            return Err("--agent must be codex or claude".into());
+        }
+        if let Some(effort) = &self.effort
+            && !["low", "medium", "high"].contains(&effort.as_str())
+        {
+            return Err("--effort must be low, medium or high".into());
+        }
+        if self.adapter.is_none() && !self.adapter_args.is_empty() {
+            return Err("--adapter-arg requires --adapter".into());
+        }
+        self.resolve_data_dir()?;
+        self.repo = self.repo.canonicalize()?;
+        self.brief = self.brief.canonicalize()?;
+        if !self.repo.is_dir() || !self.brief.is_file() {
+            return Err("--repo must be a directory and brief must be a file".into());
+        }
+        Ok(())
+    }
+
+    fn resolve_data_dir(&mut self) -> MainResult<()> {
+        if self.data_dir.as_os_str().is_empty() {
+            let Some(home_directory) = std::env::var_os("HOME") else {
+                return Err("HOME is unset; supply --data-dir".into());
+            };
+            self.data_dir = PathBuf::from(home_directory).join(".local/share/kratt-v5");
+        }
+        if !self.data_dir.is_absolute() {
+            self.data_dir = std::env::current_dir()?.join(&self.data_dir);
+        }
+        Ok(())
+    }
+
+    pub fn version(&self) -> &str {
+        if self.adapter.is_some() {
+            return "override (unverified)";
+        }
+        match self.agent.as_str() {
+            "claude" => "0.95.0",
+            _ => "2.2.2",
+        }
+    }
+
+    pub fn process(&self, read_only: bool) -> AcpAgent {
+        let mut config = match &self.adapter {
+            Some(command) => AcpAgentConfig::new(command).args(self.adapter_args.clone()),
+            None => AcpAgentConfig::new("npx").args([
+                "-y".to_owned(),
+                format!("@agentclientprotocol/{}@{}", self.package(), self.version()),
+            ]),
+        };
+        // Explicit sandbox/approval settings; never opt into full access.
+        if self.agent == "codex" && self.adapter.is_none() {
+            let mode = if read_only {
+                "read-only"
+            } else {
+                "workspace-write"
+            };
+            let settings = serde_json::json!({"approval_policy":"on-request", "sandbox_mode":mode});
+            config = config
+                .env("INITIAL_AGENT_MODE", mode)
+                .env("CODEX_CONFIG", settings.to_string());
+        }
+        AcpAgent::new(config)
+    }
+
+    fn package(&self) -> &str {
+        match self.agent.as_str() {
+            "claude" => "claude-agent-acp",
+            _ => "codex-acp",
+        }
+    }
+}
+
+fn seconds(value: &str) -> MainResult<Duration> {
+    let seconds: u64 = value.parse()?;
+    if seconds == 0 || seconds > 86400 * 365 {
+        return Err("deadline must be between 1 second and 365 days".into());
+    }
+    Ok(Duration::from_secs(seconds))
+}
