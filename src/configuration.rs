@@ -12,7 +12,7 @@ pub async fn apply(
     options: &Options,
     shared: &Shared,
 ) -> MainResult<()> {
-    remember(&config, shared)?;
+    remember(&config, &options.agent, shared)?;
     let mode_supported = has_mode(&config);
     record_mode_support(mode_supported, options, shared)?;
     for (category, requested) in [
@@ -32,13 +32,13 @@ pub async fn apply(
         }))?;
         let response = connection.send_request(request).block_task().await?;
         config = serde_json::to_value(response)?;
-        remember(&config, shared)?;
+        remember(&config, &options.agent, shared)?;
         verify(&config, category, requested)?;
     }
     Ok(())
 }
 
-pub fn remember(config: &Value, shared: &Shared) -> MainResult<()> {
+pub fn remember(config: &Value, agent: &str, shared: &Shared) -> MainResult<()> {
     if let Some(model) = config["models"]["currentModelId"].as_str() {
         events::lock(shared)?.model = Some(model.into());
     }
@@ -51,7 +51,7 @@ pub fn remember(config: &Value, shared: &Shared) -> MainResult<()> {
             continue;
         };
         if matches_category(option, "mode") {
-            validate_mode(value)?;
+            validate_mode(agent, value)?;
             journal.mode = Some(value.into());
         }
         match option["category"].as_str() {
@@ -99,17 +99,30 @@ fn verify(config: &Value, category: &str, requested: &str) -> MainResult<()> {
     Err(format!("agent did not apply requested {category} {requested:?}").into())
 }
 
-pub fn validate_mode(mode: &str) -> MainResult<()> {
-    if mode == "agent" {
-        return Err(
-            format!("mode {mode:?} is forbidden because it bypasses the runner policy").into(),
-        );
+pub fn selected_mode(agent: &str, policy: &crate::policy::Policy) -> Option<String> {
+    if let Some(mode) = &policy.agent_mode {
+        return Some(mode.clone());
     }
-    if mode == "full-access" || mode.ends_with("-full-access") {
+    match agent {
+        "claude" => Some("default".into()),
+        _ => policy.mode(),
+    }
+}
+
+pub fn validate_mode(agent: &str, mode: &str) -> MainResult<()> {
+    let forbidden = match agent {
+        "claude" => matches!(mode, "auto" | "bypassPermissions" | "acceptEdits"),
+        _ => mode == "agent" || mode == "full-access" || mode.ends_with("-full-access"),
+    };
+    if forbidden {
+        let kind = if agent == "codex" && mode.ends_with("full-access") {
+            "full-access mode"
+        } else {
+            "mode"
+        };
         return Err(format!(
-            "full-access mode {mode:?} is forbidden because full access bypasses the runner policy"
-        )
-        .into());
+            "{kind} {mode:?} is forbidden for {agent} because it lets the agent approve its own actions and bypasses the runner policy"
+        ).into());
     }
     Ok(())
 }

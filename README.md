@@ -46,11 +46,16 @@ This mediates requests the adapter sends. ACP does not guarantee every action
 requests permission ([v1 tool-call contract](https://agentclientprotocol.com/protocol/v1/tool-calls#requesting-permission)).
 The Codex launch selects read-only when write roots are empty, otherwise
 workspace-write, with on-request approvals; the runner never selects full access.
-After session setup, an advertised mode is selected from the policy: commands
-or network allowed → `workspace-write`; otherwise empty write roots → `read-only`;
-otherwise keep the adapter default. `policy.agent_mode` overrides that choice,
-and `--mode <id>` overrides both. `agent` and full-access modes fail because they bypass the runner policy. If the adapter
-has no mode config option, the runner records that and continues.
+After session setup, the runner selects an advertised mode per agent:
+
+| Agent | Policy selection | Forbidden overrides |
+| --- | --- | --- |
+| codex | Commands or network allowed: `workspace-write`; otherwise empty write roots: `read-only`; otherwise adapter default | `agent`, `full-access`, `*-full-access` |
+| claude | Always `default` (Manual) | `auto`, `bypassPermissions`, `acceptEdits` |
+
+`policy.agent_mode` overrides that choice, and `--mode <id>` overrides both.
+Forbidden modes let the agent approve its own actions and bypass the runner policy.
+If the adapter has no mode config option, the runner records that and continues.
 Client filesystem/terminal capabilities stay disabled.
 Live adapter sandbox behaviour, including individual command escalation, needs
 the architect's proof runs.

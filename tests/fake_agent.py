@@ -40,6 +40,173 @@ if SCENARIO != "no-mode":
 if SCENARIO == "unsafe-default":
     MODE_OPTION["currentValue"] = "agent-full-access"
 
+# Exact configOptions from 018-proof4-survey-claude session/new.
+if SCENARIO == "claude":
+    OPTIONS = [
+        {
+            "id": "mode",
+            "name": "Mode",
+            "description": "Session permission mode",
+            "category": "mode",
+            "type": "select",
+            "currentValue": "default",
+            "options": [
+                {
+                    "value": "default",
+                    "name": "Manual",
+                    "description": "Always ask before making changes"
+                },
+                {
+                    "value": "acceptEdits",
+                    "name": "Accept edits",
+                    "description": "Automatically accept all file edits"
+                },
+                {
+                    "value": "plan",
+                    "name": "Plan",
+                    "description": "Create a plan before making changes"
+                },
+                {
+                    "value": "auto",
+                    "name": "Auto",
+                    "description": "Claude handles permission decisions"
+                },
+                {
+                    "value": "bypassPermissions",
+                    "name": "Bypass permissions",
+                    "description": "Accepts all permissions"
+                }
+            ]
+        },
+        {
+            "id": "model",
+            "name": "Model",
+            "description": "AI model to use",
+            "category": "model",
+            "type": "select",
+            "currentValue": "opus",
+            "options": [
+                {
+                    "value": "default",
+                    "name": "Default (recommended)",
+                    "description": "Opus 5.5"
+                },
+                {
+                    "value": "opus",
+                    "name": "Opus 5.5",
+                    "description": "For complex work and everyday tasks"
+                },
+                {
+                    "value": "sonnet",
+                    "name": "Sonnet 5.5",
+                    "description": "Most efficient for simpler tasks"
+                },
+                {
+                    "value": "fable",
+                    "name": "Fable 5.1",
+                    "description": "For your toughest challenges"
+                },
+                {
+                    "value": "haiku",
+                    "name": "Haiku 5.5",
+                    "description": "Fastest for quick answers"
+                },
+                {
+                    "value": "claude-haiku-4-5-20251001",
+                    "name": "Haiku 4.5",
+                    "description": "Fastest for quick answers"
+                },
+                {
+                    "value": "claude-sonnet-5",
+                    "name": "Sonnet 5",
+                    "description": "Efficient for routine tasks"
+                },
+                {
+                    "value": "claude-opus-5",
+                    "name": "Opus 5",
+                    "description": "Best for everyday, complex tasks"
+                },
+                {
+                    "value": "claude-fable-5",
+                    "name": "Fable 5",
+                    "description": "Most capable for your hardest and longest-running tasks"
+                },
+                {
+                    "value": "claude-opus-4-8",
+                    "name": "Opus 4.8",
+                    "description": "Best for everyday, complex tasks"
+                },
+                {
+                    "value": "claude-opus-4-7",
+                    "name": "Opus 4.7",
+                    "description": "Best for everyday, complex tasks"
+                },
+                {
+                    "value": "claude-opus-4-6",
+                    "name": "Opus 4.6",
+                    "description": "Best for everyday, complex tasks"
+                },
+                {
+                    "value": "claude-sonnet-4-6",
+                    "name": "Sonnet 4.6",
+                    "description": "Efficient for routine tasks"
+                }
+            ]
+        },
+        {
+            "id": "effort",
+            "name": "Effort",
+            "description": "Available effort levels for this model",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": "medium",
+            "options": [
+                {
+                    "value": "default",
+                    "name": "Default"
+                },
+                {
+                    "value": "low",
+                    "name": "Low"
+                },
+                {
+                    "value": "medium",
+                    "name": "Medium"
+                },
+                {
+                    "value": "high",
+                    "name": "High"
+                },
+                {
+                    "value": "xhigh",
+                    "name": "Xhigh"
+                },
+                {
+                    "value": "max",
+                    "name": "Max"
+                }
+            ]
+        },
+        {
+            "id": "fast",
+            "name": "Fast mode",
+            "description": "Faster responses on supported models",
+            "category": "model_config",
+            "type": "select",
+            "currentValue": "off",
+            "options": [
+                {
+                    "value": "on",
+                    "name": "On"
+                },
+                {
+                    "value": "off",
+                    "name": "Off"
+                }
+            ]
+        }
+    ]
+
 
 def send(message):
     print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)

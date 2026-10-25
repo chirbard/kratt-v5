@@ -218,3 +218,80 @@ fn out_moves_artifacts_and_leaves_events_in_the_data_directory() -> TestResult<(
     );
     Ok(())
 }
+
+#[test]
+fn claude_policies_select_manual_mode() -> TestResult<()> {
+    for policy in [
+        "  allow_write: []\n",
+        "  allow_commands: ['git commit']\n  allow_network: true\n",
+    ] {
+        let fixture = Fixture::new()?;
+        write_policy(&fixture, policy)?;
+        assert!(
+            run(fixture.command("claude").args(["--agent", "claude"]))?
+                .status
+                .success()
+        );
+        let status = fixture.status()?;
+        assert_eq!(status["state"], "done");
+        assert_eq!(status["agent"], "claude");
+        assert_eq!(status["mode"], "default");
+        assert_eq!(mode_requests(&fixture.events()?), ["default"]);
+        fixture.assert_artifacts(&status)?;
+        assert_eq!(
+            fs::read_to_string(&fixture.handover)?,
+            "Final handover.\n\n"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn claude_forbidden_overrides_fail_before_starting_adapter() -> TestResult<()> {
+    for mode in ["auto", "bypassPermissions", "acceptEdits"] {
+        for cli_override in [false, true] {
+            let fixture = Fixture::new()?;
+            write_policy(&fixture, &format!("  agent_mode: {mode}\n"))?;
+            let mut command = fixture.command("claude");
+            command.args(["--agent", "claude"]);
+            if cli_override {
+                fs::write(&fixture.brief, "Survey.\n")?;
+                command.args(["--mode", mode]);
+            }
+            assert!(!run(&mut command)?.status.success());
+            assert_claude_refused(&fixture, mode)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn claude_policy_and_cli_overrides_keep_their_precedence() -> TestResult<()> {
+    let fixture = Fixture::new()?;
+    write_policy(&fixture, "  agent_mode: plan\n")?;
+    for (arguments, expected) in [
+        (vec!["--agent", "claude"], "plan"),
+        (vec!["--agent", "claude", "--mode", "default"], "default"),
+    ] {
+        assert!(
+            run(fixture.command("claude").args(arguments))?
+                .status
+                .success()
+        );
+        assert_eq!(fixture.status()?["state"], "done");
+        assert_eq!(fixture.status()?["mode"], expected);
+        assert_eq!(mode_requests(&fixture.events()?), [expected]);
+    }
+    Ok(())
+}
+
+fn assert_claude_refused(fixture: &Fixture, mode: &str) -> TestResult<()> {
+    let status = fixture.status()?;
+    assert_eq!(status["state"], "failed");
+    let error = status["error"].as_str().ok_or("missing error")?;
+    assert!(error.contains(mode));
+    assert!(error.contains("lets the agent approve its own actions"));
+    assert!(!wire_has(&fixture.events()?, "to_agent", "initialize"));
+    assert!(fs::read_to_string(&fixture.handover)?.contains(error));
+    fixture.assert_artifacts(&status)
+}

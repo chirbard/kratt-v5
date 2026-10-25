@@ -75,7 +75,7 @@ pub async fn run(mut options: Options) -> MainResult<()> {
     if let Some(mode) = &options.mode {
         brief.policy.agent_mode = Some(mode.clone());
     }
-    options.mode = brief.policy.mode();
+    options.mode = crate::configuration::selected_mode(&options.agent, &brief.policy);
     let before = git::snapshot(&options.repo)?;
     let artifacts = Artifacts::prepare(&options)?;
     let events_path = artifacts.events.clone();
@@ -167,7 +167,7 @@ fn write_pids(options: &Options, tracker: &Tracker) -> MainResult<()> {
 
 fn validate_mode(options: &Options) -> MainResult<()> {
     if let Some(mode) = &options.mode {
-        return client::validate_mode(mode);
+        return client::validate_mode(&options.agent, mode);
     }
     Ok(())
 }

@@ -21,19 +21,20 @@ pub struct Outcome {
     pub detail: Option<String>,
 }
 
-pub fn validate_mode(mode: &str) -> MainResult<()> {
-    configuration::validate_mode(mode)
+pub fn validate_mode(agent: &str, mode: &str) -> MainResult<()> {
+    configuration::validate_mode(agent, mode)
 }
 
 pub async fn connect(options: &Options, brief: Brief, shared: &Shared) -> MainResult<Outcome> {
     if let Some(mode) = &options.mode {
-        configuration::validate_mode(mode)?;
+        configuration::validate_mode(&options.agent, mode)?;
     }
     let logging = shared.clone();
+    let agent = options.agent.clone();
     let process = options
         .process(options.mode.as_deref() == Some("read-only"))
         .with_debug(move |line, direction| {
-            observe(line, direction, &logging);
+            observe(line, direction, &agent, &logging);
         });
     let permissions = shared.clone();
     let repo = options.repo.clone();
@@ -74,7 +75,7 @@ fn capture_processes(shared: &Shared) -> MainResult<()> {
 
 // Capture streamed state at the wire boundary: a crashing process can end the
 // SDK driver before it dispatches notifications already read from stdout.
-fn observe(line: &str, direction: LineDirection, shared: &Shared) {
+fn observe(line: &str, direction: LineDirection, agent: &str, shared: &Shared) {
     let incoming = matches!(direction, LineDirection::Stdout);
     if let Ok(mut journal) = shared.lock() {
         journal.wire(line, direction);
@@ -91,7 +92,7 @@ fn observe(line: &str, direction: LineDirection, shared: &Shared) {
     let Ok(notification) = serde_json::from_value(message["params"].clone()) else {
         return;
     };
-    if let Err(error) = update(notification, shared)
+    if let Err(error) = update(notification, agent, shared)
         && let Ok(mut journal) = shared.lock()
     {
         journal.error = Some(error.to_string());
@@ -105,7 +106,7 @@ fn rpc<Output>(result: MainResult<Output>) -> agent_client_protocol::Result<Outp
     }
 }
 
-fn update(notification: SessionNotification, shared: &Shared) -> MainResult<()> {
+fn update(notification: SessionNotification, agent: &str, shared: &Shared) -> MainResult<()> {
     let update = serde_json::to_value(notification.update)?;
     let mut journal = events::lock(shared)?;
     if journal.session.as_ref() != Some(&notification.session_id) {
@@ -130,7 +131,7 @@ fn update(notification: SessionNotification, shared: &Shared) -> MainResult<()> 
     }
     journal.check()?;
     drop(journal);
-    configuration::remember(&update, shared)
+    configuration::remember(&update, agent, shared)
 }
 
 fn permission(
