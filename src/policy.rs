@@ -5,12 +5,13 @@ use serde_json::Value;
 
 use crate::MainResult;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
     pub allow_commands: Vec<String>,
     pub allow_write: Vec<String>,
     pub allow_network: bool,
+    pub agent_mode: Option<String>,
 }
 
 impl Default for Policy {
@@ -19,6 +20,7 @@ impl Default for Policy {
             allow_commands: Vec::new(),
             allow_write: vec![".".into()],
             allow_network: false,
+            agent_mode: None,
         }
     }
 }
@@ -32,6 +34,19 @@ pub struct Decision {
 }
 
 impl Policy {
+    pub fn mode(&self) -> Option<String> {
+        if let Some(mode) = &self.agent_mode {
+            return Some(mode.clone());
+        }
+        if !self.allow_commands.is_empty() || self.allow_network {
+            return Some("agent".into());
+        }
+        if self.allow_write.is_empty() {
+            return Some("read-only".into());
+        }
+        None
+    }
+
     pub fn decide(&self, tool: &Value, repo: &Path) -> Decision {
         if !self.allow_network && requests_network(&tool["rawInput"]) {
             return Decision {
@@ -227,6 +242,21 @@ mod tests {
     use super::Policy;
     use crate::MainResult;
     use serde_json::json;
+
+    #[test]
+    fn mode_selection_keeps_escalations_available_with_empty_write_roots() {
+        let mut policy = Policy::default();
+        assert_eq!(policy.mode(), None);
+        policy.allow_write.clear();
+        assert_eq!(policy.mode().as_deref(), Some("read-only"));
+        policy.allow_commands.push("cargo".into());
+        assert_eq!(policy.mode().as_deref(), Some("agent"));
+        policy.allow_commands.clear();
+        policy.allow_network = true;
+        assert_eq!(policy.mode().as_deref(), Some("agent"));
+        policy.agent_mode = Some("workspace-write".into());
+        assert_eq!(policy.mode().as_deref(), Some("workspace-write"));
+    }
 
     #[test]
     fn commands_have_boundaries_and_reject_shell_composition() -> MainResult<()> {

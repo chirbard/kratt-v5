@@ -7,6 +7,7 @@ use crate::MainResult;
 use crate::cli::Options;
 use crate::events::{self, Journal};
 use crate::git::Snapshot;
+use crate::policy::Policy;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +27,11 @@ pub struct Status {
     pub adapter_version: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub mode: Option<String>,
+    pub mode_supported: Option<bool>,
+    pub session_id: Option<String>,
+    pub repo: PathBuf,
+    pub policy: Policy,
     pub started: u128,
     pub ended: Option<u128>,
     pub permission_decisions: usize,
@@ -42,7 +48,12 @@ pub struct DiffStat {
 }
 
 impl Status {
-    pub fn start(options: &Options, before: Snapshot, events_path: PathBuf) -> Self {
+    pub fn start(
+        options: &Options,
+        before: Snapshot,
+        events_path: PathBuf,
+        policy: Policy,
+    ) -> Self {
         Self {
             state: State::Running,
             stop_reason: None,
@@ -50,6 +61,11 @@ impl Status {
             adapter_version: options.version().into(),
             model: None,
             effort: None,
+            mode: None,
+            mode_supported: None,
+            session_id: None,
+            repo: options.repo.clone(),
+            policy,
             started: events::now(),
             ended: None,
             permission_decisions: 0,
@@ -132,7 +148,12 @@ mod tests {
                 stat: String::new(),
                 worktree: String::new(),
             };
-            let mut status = Status::start(&options, before, repo.path().join("events.jsonl"));
+            let mut status = Status::start(
+                &options,
+                before,
+                repo.path().join("events.jsonl"),
+                crate::policy::Policy::default(),
+            );
             assert_eq!(status.state, State::Running);
             assert!(status.ended.is_none());
             assert!(status.finish(State::Running, None).is_err());

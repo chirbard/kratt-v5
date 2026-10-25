@@ -1,6 +1,6 @@
 # kratt-v5
 
-One markdown brief → one ACP v1 turn → a handover, status and full wire log.
+One markdown brief → one ACP v1 session → a handover, status and full wire log.
 Milestone 1 is a local runner; the architect supplies the brief and repository.
 
 ```sh
@@ -46,12 +46,20 @@ This mediates requests the adapter sends. ACP does not guarantee every action
 requests permission ([v1 tool-call contract](https://agentclientprotocol.com/protocol/v1/tool-calls#requesting-permission)).
 The Codex launch selects read-only when write roots are empty, otherwise
 workspace-write, with on-request approvals; the runner never selects full access.
+After session setup, an advertised mode is selected from the policy: commands
+or network allowed → `agent`; otherwise empty write roots → `read-only`;
+otherwise keep the adapter default. `policy.agent_mode` overrides that choice,
+and `--mode <id>` overrides both. Full-access modes fail the run. If the adapter
+has no mode config option, the runner records that and continues.
 Client filesystem/terminal capabilities stay disabled.
 Live adapter sandbox behaviour, including individual command escalation, needs
 the architect's proof runs.
 
 For `/briefs/task.md`, outputs are `/briefs/handovers/task.md` and
-`/briefs/runs/task/status.json`. The wire log lives outside the vault at
+`/briefs/runs/task/status.json`.
+`--out <dir>` moves `handovers/` and `runs/` to that root; relative output roots
+resolve against the caller's working directory. The wire log lives outside the
+vault at
 `~/.local/share/kratt-v5/runs/task/events.jsonl`; `status.json` records its
 absolute path. Use `--data-dir <dir>` to change the data root, for example
 `--data-dir /tmp/kratt-v5-test` for a synthetic run. Relative data roots resolve
@@ -59,15 +67,21 @@ against the caller's working directory. Re-running the same brief replaces
 its artifacts; a lock prevents overlapping runs for that brief. After an
 uncatchable kill, inspect the process before removing a stale `runner.lock`.
 `status.json` is published atomically at start and finish. It records adapter,
-model/effort, Unix millisecond timestamps, decision count and Git snapshots:
+mode/model/effort, mode support, session id, repository, effective policy,
+Unix millisecond timestamps, decision count and Git snapshots:
 HEAD, diff stat and worktree paths before/after, plus the diff between commits.
 Untracked files appear in worktree paths; their contents are not included in
 Git's diff stat. The handover contains the last assistant message and all
 permission rejections. Failures retain partial output and runner details.
 
-Completion requires the prompt response. `end_turn` → `done`; `cancelled` →
-`cancelled`; token/request limits, refusals and protocol/process errors →
-`failed`. SIGINT requests cancellation. Total/idle deadlines default to 1800/300
+Completion requires the prompt response. `end_turn` → `done`; token/request
+limits, refusals and protocol/process errors → `failed`. If `cancelled` follows
+a policy rejection in that turn, the runner prompts the same session to
+continue without the refused action, naming it and the rule. At most three
+continuations are sent; another rejection ending `cancelled` fails the run.
+The handover uses only the last turn's final message and lists all rejections.
+Other cancellations, including watchdog and SIGINT, are never continued.
+SIGINT records `cancelled`. Total/idle deadlines default to 1800/300
 seconds and include session setup; idle means no valid `session/update` from
 this session. Expiry sends `session/cancel`, waits up to 3 seconds, then drops
 the SDK connection to kill its process group and records `stalled`. The SDK

@@ -4,9 +4,9 @@ use std::time::Instant;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{
-    CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PromptRequest,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionNotification, StopReason, TextContent,
+    CancelNotification, InitializeRequest, NewSessionRequest, RequestPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+    SessionNotification,
 };
 use agent_client_protocol::{Agent, ConnectionTo, LineDirection};
 use serde_json::json;
@@ -22,6 +22,9 @@ pub struct Outcome {
 }
 
 pub async fn connect(options: &Options, brief: Brief, shared: &Shared) -> MainResult<Outcome> {
+    if let Some(mode) = &options.mode {
+        configuration::validate_mode(mode)?;
+    }
     let logging = shared.clone();
     let process = options
         .process(brief.policy.allow_write.is_empty())
@@ -171,25 +174,7 @@ async fn flow(
         shared,
     )
     .await?;
-    let response = connection
-        .send_request(PromptRequest::new(
-            session,
-            vec![ContentBlock::Text(TextContent::new(text))],
-        ))
-        .block_task()
-        .await?;
-    let state = match response.stop_reason {
-        StopReason::EndTurn => State::Done,
-        StopReason::Cancelled => State::Cancelled,
-        _ => State::Failed,
-    };
-    let reason: String = serde_json::from_value(serde_json::to_value(response.stop_reason)?)?;
-    events::lock(shared)?.completion_reason = Some(reason.clone());
-    Ok(Outcome {
-        state,
-        stop_reason: Some(reason),
-        detail: None,
-    })
+    crate::turns::run(connection, session, text, shared).await
 }
 
 async fn new_session(

@@ -13,13 +13,19 @@ pub async fn apply(
     shared: &Shared,
 ) -> MainResult<()> {
     remember(&config, shared)?;
+    let mode_supported = has_mode(&config);
+    record_mode_support(mode_supported, options, shared)?;
     for (category, requested) in [
+        ("mode", &options.mode),
         ("model", &options.model),
         ("thought_level", &options.effort),
     ] {
         let Some(requested) = requested else {
             continue;
         };
+        if category == "mode" && !mode_supported {
+            continue;
+        }
         let identifier = select_id(&config, category, requested)?;
         let request: SetSessionConfigOptionRequest = serde_json::from_value(json!({
             "sessionId": session, "configId":identifier, "value":requested
@@ -44,6 +50,10 @@ pub fn remember(config: &Value, shared: &Shared) -> MainResult<()> {
         let Some(value) = option["currentValue"].as_str() else {
             continue;
         };
+        if matches_category(option, "mode") {
+            validate_mode(value)?;
+            journal.mode = Some(value.into());
+        }
         match option["category"].as_str() {
             Some("model") => journal.model = Some(value.into()),
             Some("thought_level") => journal.effort = Some(value.into()),
@@ -56,7 +66,7 @@ pub fn remember(config: &Value, shared: &Shared) -> MainResult<()> {
 fn select_id(config: &Value, category: &str, requested: &str) -> MainResult<String> {
     if let Some(options) = config["configOptions"].as_array() {
         for option in options {
-            if option["category"] == category
+            if matches_category(option, category)
                 && contains_value(&option["options"], requested)
                 && let Some(identifier) = option["id"].as_str()
             {
@@ -81,10 +91,44 @@ fn contains_value(options: &Value, requested: &str) -> bool {
 fn verify(config: &Value, category: &str, requested: &str) -> MainResult<()> {
     if let Some(options) = config["configOptions"].as_array() {
         for option in options {
-            if option["category"] == category && option["currentValue"] == requested {
+            if matches_category(option, category) && option["currentValue"] == requested {
                 return Ok(());
             }
         }
     }
     Err(format!("agent did not apply requested {category} {requested:?}").into())
+}
+
+pub fn validate_mode(mode: &str) -> MainResult<()> {
+    if mode == "full-access" || mode.ends_with("-full-access") {
+        return Err(format!("full-access mode {mode:?} is forbidden by the runner").into());
+    }
+    Ok(())
+}
+
+fn matches_category(option: &Value, category: &str) -> bool {
+    option["category"] == category || (category == "mode" && option["id"] == "mode")
+}
+
+fn has_mode(config: &Value) -> bool {
+    if let Some(options) = config["configOptions"].as_array() {
+        for option in options {
+            if matches_category(option, "mode") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn record_mode_support(supported: bool, options: &Options, shared: &Shared) -> MainResult<()> {
+    let mut journal = events::lock(shared)?;
+    journal.mode_supported = Some(supported);
+    if !supported {
+        journal.record(json!({
+            "type":"configuration", "option":"mode", "supported":false,
+            "requested":options.mode, "detail":"agent did not advertise a mode config option; continuing"
+        }));
+    }
+    journal.check()
 }

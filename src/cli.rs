@@ -10,6 +10,8 @@ pub const FLAGS: &str = "\nFlags:\n\
   --agent codex|claude         Adapter (default: codex)\n\
   --effort low|medium|high     Select an advertised reasoning effort\n\
   --model <id>                 Select an advertised model (default: agent's)\n\
+  --mode <id>                  Override policy's adapter mode; no full access\n\
+  --out <dir>                  Handover/status root (default: brief's directory)\n\
   --data-dir <dir>            Events root (default: ~/.local/share/kratt-v5)\n\
   --total-limit-secs <n>       Whole-run deadline (default: 1800)\n\
   --idle-limit-secs <n>        No session/update deadline (default: 300)\n\
@@ -25,6 +27,8 @@ pub struct Options {
     pub agent: String,
     pub effort: Option<String>,
     pub model: Option<String>,
+    pub mode: Option<String>,
+    pub out: PathBuf,
     pub data_dir: PathBuf,
     pub total: Duration,
     pub idle: Duration,
@@ -56,6 +60,8 @@ impl Options {
             agent: "codex".into(),
             effort: None,
             model: None,
+            mode: None,
+            out: PathBuf::new(),
             data_dir: PathBuf::new(),
             total: Duration::from_secs(1800),
             idle: Duration::from_secs(300),
@@ -71,6 +77,8 @@ impl Options {
             "--agent" => self.agent = value.into(),
             "--effort" => self.effort = Some(value.into()),
             "--model" => self.model = Some(value.into()),
+            "--mode" => self.mode = Some(value.into()),
+            "--out" => self.out = value.into(),
             "--data-dir" => self.data_dir = value.into(),
             "--total-limit-secs" => self.total = seconds(value)?,
             "--idle-limit-secs" => self.idle = seconds(value)?,
@@ -102,6 +110,20 @@ impl Options {
         self.brief = self.brief.canonicalize()?;
         if !self.repo.is_dir() || !self.brief.is_file() {
             return Err("--repo must be a directory and brief must be a file".into());
+        }
+        self.resolve_out()?;
+        Ok(())
+    }
+
+    fn resolve_out(&mut self) -> MainResult<()> {
+        if self.out.as_os_str().is_empty() {
+            let Some(parent) = self.brief.parent() else {
+                return Err("brief has no parent".into());
+            };
+            self.out = parent.into();
+        }
+        if !self.out.is_absolute() {
+            self.out = std::env::current_dir()?.join(&self.out);
         }
         Ok(())
     }

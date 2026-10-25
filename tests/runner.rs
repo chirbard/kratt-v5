@@ -9,6 +9,12 @@ use tempfile::TempDir;
 
 type TestResult<Output> = Result<Output, Box<dyn std::error::Error + Send + Sync>>;
 
+#[path = "runner/mode_and_out.rs"]
+mod mode_and_out;
+
+#[path = "runner/continuations.rs"]
+mod continuations;
+
 struct Fixture {
     _root: TempDir,
     repo: PathBuf,
@@ -395,6 +401,8 @@ fn help_lists_modes_and_flags() -> TestResult<()> {
         "--repo",
         "--effort",
         "--data-dir",
+        "--mode",
+        "--out",
         "--idle-limit-secs",
         "--total-limit-secs",
     ] {

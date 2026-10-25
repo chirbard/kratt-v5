@@ -1,13 +1,14 @@
 // This map and the mode table below are the code that compiles and dispatches.
 mod brief; // Markdown frontmatter and the prompt body
 mod cli; // Arguments, pinned adapters and watchdog settings
-mod client; // ACP v1 callbacks and one initialized session/prompt
-mod configuration; // Advertised model and effort selection
+mod client; // ACP v1 callbacks, connection and watchdog
+mod configuration; // Advertised mode, model and effort selection
 mod events; // Full bidirectional wire log and permission audit
 mod git; // Before/after repository diff snapshots
 mod policy; // Per-brief permission matching and path confinement
 mod runner; // Run lifetime, watchdog, cancellation and artifacts
 mod status; // State transitions and atomic status/handover publication
+mod turns; // Same-session continuations after policy rejection
 
 use std::error::Error;
 

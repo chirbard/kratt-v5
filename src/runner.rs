@@ -41,9 +41,7 @@ impl Drop for RunLock {
 
 impl Artifacts {
     fn prepare(options: &Options) -> MainResult<Self> {
-        let Some(parent) = options.brief.parent() else {
-            return Err("brief has no parent".into());
-        };
+        let parent = &options.out;
         let Some(name) = options.brief.file_stem() else {
             return Err("brief has no name".into());
         };
@@ -70,13 +68,17 @@ impl Artifacts {
     }
 }
 
-pub async fn run(options: Options) -> MainResult<()> {
-    let brief = brief::parse(&fs::read_to_string(&options.brief)?)?;
+pub async fn run(mut options: Options) -> MainResult<()> {
+    let mut brief = brief::parse(&fs::read_to_string(&options.brief)?)?;
+    if let Some(mode) = &options.mode {
+        brief.policy.agent_mode = Some(mode.clone());
+    }
+    options.mode = brief.policy.mode();
     let before = git::snapshot(&options.repo)?;
     let artifacts = Artifacts::prepare(&options)?;
     let events_path = artifacts.events.clone();
     let shared = events::Journal::open(&events_path)?;
-    let mut status = Status::start(&options, before, events_path);
+    let mut status = Status::start(&options, before, events_path, brief.policy.clone());
     status.write(&artifacts.directory.join("status.json"))?;
     status::handover(&artifacts.handover, &*events::lock(&shared)?, &status)?;
     let result = match WorkingDirectory::enter(&options.repo) {
@@ -124,6 +126,11 @@ fn finalize(
     status.permission_decisions = journal.decisions.len();
     status.model = journal.model.clone();
     status.effort = journal.effort.clone();
+    status.mode = journal.mode.clone();
+    status.mode_supported = journal.mode_supported;
+    if let Some(session) = &journal.session {
+        status.session_id = Some(session.to_string());
+    }
     if let Err(error) = journal.check() {
         status.error = Some(error.to_string());
         state = State::Failed;
