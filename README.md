@@ -124,3 +124,42 @@ frontmatter policy replaces the stored policy. Only `--idle-limit-secs` and
 
 Each reply appends to the original event log, writes `handovers/task-reply-N.md`,
 and updates the same status with turn history, cumulative usage and last-turn usage.
+
+## Test layers
+
+`cargo test` runs deterministic decision tests and five process-wiring groups.
+Deadlines and spinning tests advance supplied clocks and process samples; they
+never wait for the measured interval or saturate a CPU. The wiring groups use
+Python 3 and throwaway repositories to check ACP/files, permission responses,
+cancellation and detached children, doctor, session reopening and lock isolation.
+They retain short transport deadline/shutdown cases that cannot be proved by a
+pure decision test. The assertion migration ledger is [tests/README.md](tests/README.md).
+
+Before handing off a change, run:
+
+```sh
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build --release
+```
+
+The live layer is explicitly separate and **costs model quota**:
+
+```sh
+bash tests/e2e/live.sh
+```
+
+The architect runs it outside a nested coding sandbox, after the local checks,
+when changing adapter versions, permission/mode handling, continuation, or reply.
+It uses the pinned real Codex and Claude adapters with existing logins, Codex
+`gpt-6.1-sol` at low effort and Claude `haiku` at low effort. It creates its own
+temporary Git repositories, briefs and data roots; it never accesses the vault.
+The five proofs check read-only completion, an allowed commit plus policy audit,
+a refused commit plus completed refusal handover, Claude `default` mode, and an
+immediate reply with the same session id and more than half its input cached.
+Cache failure fails the proof; it does not silently skip the assertion.
+
+The script runs doctor against only its own data after runs and on exit. It
+prints and retains its temporary artifact directory on both success and failure
+for review. It is never invoked by `cargo test`; no live proof was run as part
+of this refactor. Shell/Python syntax checks do not constitute a live proof.

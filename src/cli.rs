@@ -276,3 +276,44 @@ mod sampling_tests {
         assert!(super::FLAGS.contains("interval (default: 15)"));
     }
 }
+
+#[cfg(test)]
+mod artifact_option_tests {
+    use crate::{
+        MainResult,
+        git::Snapshot,
+        policy::Policy,
+        status::{State, Status},
+    };
+
+    #[test]
+    fn relative_output_roots_and_agent_status_metadata_are_preserved() -> MainResult<()> {
+        let cwd = std::env::current_dir()?;
+        for agent in ["codex", "claude"] {
+            let mut options = super::Options::defaults("/briefs/brief.md".into());
+            options.agent = agent.into();
+            options.adapter = Some("fake-agent".into());
+            options.out = "custom/artifacts".into();
+            options.resolve_out()?;
+            assert_eq!(options.out, cwd.join("custom/artifacts"));
+            let before = Snapshot {
+                head: Some("head".into()),
+                stat: String::new(),
+                worktree: String::new(),
+            };
+            let status = Status::start_at(
+                &options,
+                before,
+                "/data/events.jsonl".into(),
+                Policy::default(),
+                100,
+            );
+            assert_eq!(status.agent, agent);
+            assert_eq!(status.adapter_version, "override (unverified)");
+            assert_eq!(status.state, State::Running);
+            assert_eq!(status.started, 100);
+            assert!(status.ended.is_none());
+        }
+        Ok(())
+    }
+}

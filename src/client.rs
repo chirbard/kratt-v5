@@ -1,6 +1,6 @@
 // Based on agent-client-protocol 3.5.0's yolo_one_shot_client.rs (Apache-2.0).
 // Keep its typed v1 lifecycle; permission decisions belong to the brief policy.
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{
@@ -108,12 +108,21 @@ fn rpc<Output>(result: MainResult<Output>) -> agent_client_protocol::Result<Outp
 }
 
 fn update(notification: SessionNotification, agent: &str, shared: &Shared) -> MainResult<()> {
+    update_at(notification, agent, shared, Instant::now())
+}
+
+fn update_at(
+    notification: SessionNotification,
+    agent: &str,
+    shared: &Shared,
+    now: Instant,
+) -> MainResult<()> {
     let update = serde_json::to_value(notification.update)?;
     let mut journal = events::lock(shared)?;
     if journal.session.as_ref() != Some(&notification.session_id) {
         return Ok(());
     }
-    journal.last_update = Instant::now();
+    journal.last_update = now;
     if journal.replaying {
         return Ok(());
     }
@@ -254,10 +263,15 @@ async fn initialize(connection: &ConnectionTo<Agent>) -> MainResult<serde_json::
         .send_request(InitializeRequest::new(ProtocolVersion::V1))
         .block_task()
         .await?;
-    if initialized.protocol_version != ProtocolVersion::V1 {
+    validate_protocol(initialized.protocol_version)?;
+    Ok(serde_json::to_value(initialized)?)
+}
+
+fn validate_protocol(version: ProtocolVersion) -> MainResult<()> {
+    if version != ProtocolVersion::V1 {
         return Err("agent did not negotiate ACP v1".into());
     }
-    Ok(serde_json::to_value(initialized)?)
+    Ok(())
 }
 
 async fn new_session(
@@ -309,15 +323,27 @@ async fn watchdog(options: &Options, shared: &Shared) -> MainResult<String> {
             journal.check()?;
             journal.last_update + options.idle
         };
-        let now = Instant::now();
-        if now >= started + options.total {
-            return Ok("total deadline exceeded".into());
-        }
-        if now >= idle {
-            return Ok("idle deadline exceeded (no session/update)".into());
+        if let Some(reason) = deadline(Instant::now(), started, idle, options.total) {
+            return Ok(reason.into());
         }
         tokio::time::sleep_until(std::cmp::min(idle, started + options.total).into()).await;
     }
+}
+
+// The caller supplies both the clock and the last observed update deadline.
+fn deadline(
+    now: Instant,
+    started: Instant,
+    idle: Instant,
+    total: Duration,
+) -> Option<&'static str> {
+    if now >= started + total {
+        return Some("total deadline exceeded");
+    }
+    if now >= idle {
+        return Some("idle deadline exceeded (no session/update)");
+    }
+    None
 }
 
 fn cancel(connection: &ConnectionTo<Agent>, shared: &Shared) -> MainResult<()> {
@@ -344,6 +370,177 @@ mod tests {
         );
         assert_eq!(reopen_method(&json!({"loadSession":true}))?, "load");
         assert!(reopen_method(&json!({})).is_err());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod decision_tests {
+    use super::{deadline, permission, update_at, validate_protocol};
+    use crate::{MainResult, events, policy::Policy};
+    use agent_client_protocol::schema::ProtocolVersion;
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn deadlines_take_a_clock_and_total_wins_even_with_progress() {
+        let start = Instant::now();
+        let total = Duration::from_secs(200);
+        let idle = start + Duration::from_secs(20);
+        assert_eq!(deadline(start, start, idle, total), None);
+        assert!(
+            deadline(idle, start, idle, total)
+                .unwrap_or_default()
+                .contains("idle deadline")
+        );
+        let later = start + total;
+        assert!(
+            deadline(later, start, later + total, total)
+                .unwrap_or_default()
+                .contains("total deadline")
+        );
+        assert!(
+            deadline(later, start, idle, total)
+                .unwrap_or_default()
+                .contains("total deadline")
+        );
+    }
+
+    #[test]
+    fn protocol_v2_fails_before_a_session_can_start() -> MainResult<()> {
+        assert!(validate_protocol(ProtocolVersion::V1).is_ok());
+        assert!(validate_protocol(serde_json::from_value(json!(2))?).is_err());
+        Ok(())
+    }
+
+    fn request(
+        options: serde_json::Value,
+    ) -> MainResult<agent_client_protocol::schema::v1::RequestPermissionRequest> {
+        Ok(serde_json::from_value(json!({
+            "sessionId":"same", "toolCall":{"toolCallId":"command"}, "options":options
+        }))?)
+    }
+
+    #[test]
+    fn permissions_use_only_once_options_and_merge_partial_tools() -> MainResult<()> {
+        let shared = events::Journal::memory(Instant::now());
+        let mut policy = Policy::default();
+        policy.allow_commands.push("git commit".into());
+        {
+            let mut journal = events::lock(&shared)?;
+            journal.session = Some("same".into());
+            journal.merge_tool(&json!({"toolCallId":"command","kind":"execute",
+                "rawInput":{"command":"git commit -m proof"}}));
+        }
+        for (kind, expected) in [("allow_always", None), ("allow_once", Some("once"))] {
+            let response = permission(
+                request(json!([{"optionId":"once","kind":kind,"name":"Yes"}]))?,
+                &policy,
+                std::path::Path::new("/unused"),
+                &shared,
+            )?;
+            let response = serde_json::to_value(response)?;
+            let journal = events::lock(&shared)?;
+            let decision = journal.decisions.last().ok_or("missing audit")?;
+            assert_eq!(decision.option_id.as_deref(), expected);
+            assert_eq!(decision.allowed, expected.is_some());
+            if expected.is_none() {
+                assert_eq!(response["outcome"]["outcome"], "cancelled");
+                assert!(decision.rule.contains("required once option not offered"));
+            } else {
+                assert_eq!(response["outcome"]["optionId"], "once");
+                assert_eq!(decision.rule, "policy.allow_commands: git commit");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejection_wrong_session_and_cancellation_fail_closed() -> MainResult<()> {
+        let shared = events::Journal::memory(Instant::now());
+        for (session, cancelling, selected) in [
+            ("same", false, true),
+            ("wrong", false, false),
+            ("same", true, false),
+        ] {
+            {
+                let mut journal = events::lock(&shared)?;
+                journal.session = Some(session.to_owned().into());
+                journal.cancelling = cancelling;
+            }
+            let response = permission(
+                request(json!([
+                    {"optionId":"persist","kind":"reject_always","name":"Never"},
+                    {"optionId":"no-once","kind":"reject_once","name":"No"}
+                ]))?,
+                &Policy::default(),
+                std::path::Path::new("/unused"),
+                &shared,
+            )?;
+            let response = serde_json::to_value(response)?;
+            assert_eq!(
+                response["outcome"]["outcome"],
+                if selected { "selected" } else { "cancelled" }
+            );
+            let journal = events::lock(&shared)?;
+            let decision = journal.decisions.last().ok_or("missing rejection")?;
+            assert!(!decision.allowed);
+            if selected {
+                assert_eq!(response["outcome"]["optionId"], "no-once");
+                assert_eq!(decision.option_id.as_deref(), Some("no-once"));
+            }
+        }
+        Ok(())
+    }
+
+    fn notification(
+        session: &str,
+        kind: &str,
+        text: &str,
+    ) -> MainResult<agent_client_protocol::schema::v1::SessionNotification> {
+        Ok(serde_json::from_value(
+            json!({"sessionId":session,"update":{
+                "sessionUpdate":kind,"content":{"type":"text","text":text}
+            }}),
+        )?)
+    }
+
+    #[test]
+    fn text_is_not_completion_and_replay_or_private_text_stays_out() -> MainResult<()> {
+        let start = Instant::now();
+        let shared = events::Journal::memory(start);
+        events::lock(&shared)?.session = Some("same".into());
+        for (kind, text) in [
+            ("agent_message_chunk", "Intermediate commentary"),
+            ("agent_thought_chunk", "Private reasoning"),
+            ("agent_message_chunk", "Final "),
+            ("agent_message_chunk", "handover.\n"),
+        ] {
+            update_at(notification("same", kind, text)?, "codex", &shared, start)?;
+        }
+        let later = start + Duration::from_secs(200);
+        update_at(
+            notification("wrong", "agent_message_chunk", "wrong")?,
+            "codex",
+            &shared,
+            later,
+        )?;
+        {
+            let mut journal = events::lock(&shared)?;
+            assert_eq!(journal.text, "Final handover.\n");
+            assert!(journal.completion_reason.is_none());
+            assert_eq!(journal.last_update, start);
+            journal.replaying = true;
+        }
+        update_at(
+            notification("same", "agent_message_chunk", "REPLAY MUST")?,
+            "codex",
+            &shared,
+            later,
+        )?;
+        let journal = events::lock(&shared)?;
+        assert_eq!(journal.text, "Final handover.\n");
+        assert_eq!(journal.last_update, later);
         Ok(())
     }
 }

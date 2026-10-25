@@ -101,28 +101,44 @@ impl Policy {
         if paths.is_empty() {
             return None;
         }
+        let mut targets = Vec::new();
         for path in paths {
-            if !self.path_allowed(repo, Path::new(path)) {
+            let Ok(target) = resolve(repo, Path::new(path)) else {
                 return None;
+            };
+            targets.push(target);
+        }
+        let mut roots = Vec::new();
+        for rule in &self.allow_write {
+            if let Ok(root) = resolve(repo, Path::new(rule)) {
+                roots.push(root);
             }
+        }
+        if !paths_confined(&targets, &roots) {
+            return None;
         }
         Some(format!("policy.allow_write: {:?}", self.allow_write))
     }
+}
 
-    fn path_allowed(&self, repo: &Path, path: &Path) -> bool {
-        let Ok(target) = resolve(repo, path) else {
-            return false;
-        };
-        for rule in &self.allow_write {
-            let Ok(root) = resolve(repo, Path::new(rule)) else {
-                continue;
-            };
+// Filesystem resolution is a boundary concern; matching resolved paths is pure.
+fn paths_confined(targets: &[PathBuf], roots: &[PathBuf]) -> bool {
+    if targets.is_empty() {
+        return false;
+    }
+    for target in targets {
+        let mut matched = false;
+        for root in roots {
             if target.starts_with(root) {
-                return true;
+                matched = true;
+                break;
             }
         }
-        false
+        if !matched {
+            return false;
+        }
     }
+    true
 }
 
 fn command_matches(input: &Value, command: &str, pattern: &str) -> bool {
@@ -359,3 +375,31 @@ mod tests {
 #[cfg(test)]
 #[path = "policy_boundary_tests.rs"]
 mod boundary_tests;
+
+#[cfg(test)]
+mod resolved_tests {
+    use std::path::PathBuf;
+
+    #[test]
+    fn every_resolved_target_needs_an_allowed_root() {
+        let roots = [PathBuf::from("/repo"), PathBuf::from("/explicit")];
+        assert!(super::paths_confined(
+            &[PathBuf::from("/repo/src/new.rs")],
+            &roots
+        ));
+        assert!(super::paths_confined(
+            &[PathBuf::from("/explicit/new.rs")],
+            &roots
+        ));
+        assert!(!super::paths_confined(
+            &[PathBuf::from("/repo-other/new.rs")],
+            &roots
+        ));
+        assert!(!super::paths_confined(
+            &[PathBuf::from("/repo/old"), PathBuf::from("/outside/new")],
+            &roots
+        ));
+        assert!(!super::paths_confined(&[], &roots));
+        assert!(!super::paths_confined(&[PathBuf::from("/repo/new")], &[]));
+    }
+}

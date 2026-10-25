@@ -80,10 +80,12 @@ impl Tracker {
         }
     }
 
-    pub fn sample(&mut self, table: &[ProcInfo], config: SampleConfig) {
+    pub fn sample(&mut self, table: &[ProcInfo], config: SampleConfig) -> &[Spinning] {
+        let before = self.resources.spinning.len();
         self.remember_descendants(table);
         self.sample_known(table, config);
         self.peaks(table);
+        &self.resources.spinning[before..]
     }
 
     pub fn attach_adapter(&mut self, runner: u32, table: &[ProcInfo]) {
@@ -134,10 +136,6 @@ impl Tracker {
                     && self.spinning.insert(key)
                 {
                     let seconds = config.now.duration_since(*since).as_secs();
-                    eprintln!(
-                        "spinning: pid {} cpu {:.1}% for {}s: {}",
-                        process.pid, process.cpu_percent, seconds, process.command
-                    );
                     self.resources.spinning.push(Spinning {
                         pid: process.pid,
                         command: process.command.clone(),
@@ -522,5 +520,114 @@ mod tests {
             started: format!("Mon Oct 12 12:00:{pid:02} 2026"),
             command: command.into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod sample_tests {
+    use super::{ProcInfo, SampleConfig, Tracker};
+    use std::time::{Duration, Instant};
+
+    fn process(pid: u32, ppid: u32, cpu: f32) -> ProcInfo {
+        ProcInfo {
+            pid,
+            ppid,
+            pgid: pid,
+            cpu_percent: cpu,
+            rss_kb: 2048,
+            started: format!("identity-{pid}"),
+            command: format!("process-{pid}"),
+        }
+    }
+
+    fn sample(tracker: &mut Tracker, table: &[ProcInfo], start: Instant, elapsed: u64, quiet: u64) {
+        tracker.sample(
+            table,
+            SampleConfig {
+                now: start + Duration::from_secs(elapsed),
+                quiet_since: start + Duration::from_secs(quiet),
+                threshold: Duration::from_secs(200),
+                cpu_limit: 90.0,
+            },
+        );
+    }
+
+    #[test]
+    fn spinning_uses_supplied_samples_elapsed_time_and_quiet_period() {
+        let start = Instant::now();
+        let mut tracker = Tracker::new(1);
+        let table = [
+            process(1, 0, 0.0),
+            process(2, 1, 96.0),
+            process(3, 2, 95.0),
+            process(4, 0, 100.0),
+        ];
+        sample(&mut tracker, &table, start, 0, 0);
+        sample(&mut tracker, &table, start, 199, 0);
+        assert!(tracker.resources.spinning.is_empty());
+        sample(&mut tracker, &table, start, 200, 1);
+        assert!(tracker.resources.spinning.is_empty());
+        sample(&mut tracker, &table, start, 201, 1);
+        assert_first_spinning_report(&tracker);
+        sample(&mut tracker, &table, start, 400, 1);
+        assert_eq!(tracker.resources.spinning.len(), 2);
+        assert_eq!(tracker.resources.peak_cpu_percent, 191.0);
+        assert_eq!(tracker.resources.peak_rss_mb, 4.0);
+    }
+
+    fn assert_first_spinning_report(tracker: &Tracker) {
+        assert_eq!(tracker.resources.spinning.len(), 2);
+        assert_eq!(tracker.resources.spinning[0].pid, 2);
+        assert_eq!(tracker.resources.spinning[0].cpu_percent, 96.0);
+        assert_eq!(tracker.resources.spinning[0].seconds, 201);
+    }
+
+    fn sample_child(tracker: &mut Tracker, start: Instant, elapsed: u64, cpu: f32) {
+        sample(
+            tracker,
+            &[process(1, 0, 0.0), process(2, 1, cpu)],
+            start,
+            elapsed,
+            0,
+        );
+    }
+
+    #[test]
+    fn low_cpu_resets_the_window_and_pid_reuse_does_not_inherit_spinning() {
+        let start = Instant::now();
+        let mut tracker = Tracker::new(1);
+        sample_child(&mut tracker, start, 0, 96.0);
+        sample_child(&mut tracker, start, 199, 89.0);
+        sample_child(&mut tracker, start, 200, 96.0);
+        sample_child(&mut tracker, start, 399, 96.0);
+        assert!(tracker.resources.spinning.is_empty());
+        let mut reused = process(2, 1, 99.0);
+        reused.started = "new identity".into();
+        sample(
+            &mut tracker,
+            &[process(1, 0, 0.0), reused.clone()],
+            start,
+            400,
+            0,
+        );
+        assert!(tracker.resources.spinning.is_empty());
+        sample(&mut tracker, &[process(1, 0, 0.0), reused], start, 600, 0);
+        assert_eq!(tracker.resources.spinning.len(), 1);
+        assert_eq!(tracker.resources.spinning[0].seconds, 200);
+    }
+
+    #[test]
+    fn reap_selection_keeps_detached_orphans_and_excludes_untracked_or_reused_pids() {
+        let mut tracker = Tracker::new(1);
+        tracker.remember_descendants(&[process(1, 0, 0.0), process(2, 1, 0.0), process(3, 2, 0.0)]);
+        let mut reused = process(2, 1, 0.0);
+        reused.started = "new identity".into();
+        let current = [reused, process(3, 1, 0.0), process(4, 0, 0.0)];
+        let selected = tracker.alive(&current);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].pid, 3);
+        assert_eq!(selected[0].pgid, 3);
+        assert_eq!(tracker.records().len(), 2);
+        assert!(tracker.alive(&[]).is_empty());
     }
 }

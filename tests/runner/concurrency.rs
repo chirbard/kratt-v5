@@ -1,4 +1,4 @@
-use super::{Fixture, TestResult, process_test_guard, run, wait};
+use super::{Fixture, TestResult, run, wait};
 use std::fs;
 use std::process::{Child, Command};
 use std::thread;
@@ -34,6 +34,11 @@ fn cancel(child: Child, fixture: &Fixture) -> TestResult<()> {
     );
     assert!(!wait(child)?.status.success());
     fixture.assert_finished("cancelled")?;
+    assert!(super::wire_has(
+        &fixture.events()?,
+        "to_agent",
+        "session/cancel"
+    ));
     let pid = fs::read_to_string(fixture.repo.join("heartbeat.pid"))?.parse::<u32>()?;
     let status = fixture.status()?;
     let reaped = status["resources"]["reaped"]
@@ -43,9 +48,7 @@ fn cancel(child: Child, fixture: &Fixture) -> TestResult<()> {
     Ok(())
 }
 
-#[test]
 fn shared_data_namespace_rejects_a_second_output_root_without_touching_owner() -> TestResult<()> {
-    let _serial = process_test_guard();
     let fixture = Fixture::new()?;
     let child = start(&fixture)?;
     ready(&fixture)?;
@@ -69,9 +72,7 @@ fn shared_data_namespace_rejects_a_second_output_root_without_touching_owner() -
     Ok(())
 }
 
-#[test]
 fn concurrent_runs_keep_processes_and_artifacts_separate() -> TestResult<()> {
-    let _serial = process_test_guard();
     let first = Fixture::new()?;
     let second = Fixture::new()?;
     let first_child = start(&first)?;
@@ -137,4 +138,10 @@ fn tracked_heartbeat(fixture: &Fixture) -> TestResult<bool> {
         }
     }
     Ok(false)
+}
+
+#[test]
+fn detached_children_and_concurrent_lock_owners_are_isolated() -> TestResult<()> {
+    shared_data_namespace_rejects_a_second_output_root_without_touching_owner()?;
+    concurrent_runs_keep_processes_and_artifacts_separate()
 }

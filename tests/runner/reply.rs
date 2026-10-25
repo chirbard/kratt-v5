@@ -1,4 +1,4 @@
-use super::{Fixture, TestResult, process_test_guard, run, wire_has};
+use super::{Fixture, TestResult, run, wire_has};
 use std::fs;
 use std::process::Command;
 
@@ -32,9 +32,7 @@ fn start(scenario: &str) -> TestResult<Fixture> {
     Ok(fixture)
 }
 
-#[test]
 fn resume_retains_session_configuration_history_usage_and_artifacts() -> TestResult<()> {
-    let _serial = process_test_guard();
     let fixture = start("reply-resume")?;
     let original = fs::read(&fixture.handover)?;
     let before = fs::read(fixture.events_path())?;
@@ -80,9 +78,7 @@ fn assert_reply_status(fixture: &Fixture) -> TestResult<()> {
     Ok(())
 }
 
-#[test]
 fn load_logs_replay_without_adding_it_to_the_handover() -> TestResult<()> {
-    let _serial = process_test_guard();
     let fixture = start("reply-load")?;
     assert!(run(&mut reply(&fixture, "follow up")?)?.status.success());
     assert!(wire_has(&fixture.events()?, "to_agent", "session/load"));
@@ -93,9 +89,7 @@ fn load_logs_replay_without_adding_it_to_the_handover() -> TestResult<()> {
     Ok(())
 }
 
-#[test]
 fn unavailable_reopen_preserves_status_except_error() -> TestResult<()> {
-    let _serial = process_test_guard();
     let fixture = start("reply-neither")?;
     let mut original = fixture.status()?;
     let output = run(&mut reply(&fixture, "follow up")?)?;
@@ -106,9 +100,7 @@ fn unavailable_reopen_preserves_status_except_error() -> TestResult<()> {
     Ok(())
 }
 
-#[test]
 fn stored_policy_and_explicit_override_are_audited() -> TestResult<()> {
-    let _serial = process_test_guard();
     let fixture = start("reply-policy")?;
     assert!(
         run(&mut reply(
@@ -135,9 +127,7 @@ fn stored_policy_and_explicit_override_are_audited() -> TestResult<()> {
     Ok(())
 }
 
-#[test]
 fn running_status_and_configuration_flags_are_refused_without_mutation() -> TestResult<()> {
-    let _serial = process_test_guard();
     let fixture = start("reply-resume")?;
     let mut command = reply(&fixture, "follow up")?;
     command.args(["--model", "fake-1"]);
@@ -152,32 +142,7 @@ fn running_status_and_configuration_flags_are_refused_without_mutation() -> Test
     Ok(())
 }
 
-#[test]
-fn reply_watchdog_cancels_and_stops_descendants() -> TestResult<()> {
-    let _serial = process_test_guard();
-    let fixture = start("reply-stall")?;
-    let mut command = reply(&fixture, "stall on reply")?;
-    command.args(["--idle-limit-secs", "1"]);
-    assert!(!run(&mut command)?.status.success());
-    let status = fixture.status()?;
-    assert_eq!(status["state"], "stalled");
-    assert!(
-        status["error"]
-            .as_str()
-            .ok_or("missing watchdog detail")?
-            .contains("idle deadline")
-    );
-    assert_eq!(status["turns"][1]["n"], 1);
-    assert!(wire_has(&fixture.events()?, "to_agent", "session/cancel"));
-    let heartbeat = fs::read(fixture.repo.join("heartbeat"))?;
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    assert_eq!(fs::read(fixture.repo.join("heartbeat"))?, heartbeat);
-    Ok(())
-}
-
-#[test]
 fn reply_respects_both_locks_without_mutating_artifacts() -> TestResult<()> {
-    let _serial = process_test_guard();
     let fixture = start("reply-resume")?;
     let before = fs::read(fixture.run.join("status.json"))?;
     let events = fs::read(fixture.events_path())?;
@@ -192,4 +157,14 @@ fn reply_respects_both_locks_without_mutating_artifacts() -> TestResult<()> {
         fs::remove_file(path)?;
     }
     Ok(())
+}
+
+#[test]
+fn reopen_session_replay_policy_history_and_artifacts() -> TestResult<()> {
+    resume_retains_session_configuration_history_usage_and_artifacts()?;
+    load_logs_replay_without_adding_it_to_the_handover()?;
+    unavailable_reopen_preserves_status_except_error()?;
+    stored_policy_and_explicit_override_are_audited()?;
+    running_status_and_configuration_flags_are_refused_without_mutation()?;
+    reply_respects_both_locks_without_mutating_artifacts()
 }

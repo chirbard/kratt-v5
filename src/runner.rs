@@ -109,10 +109,11 @@ impl Artifacts {
 
 pub async fn run(mut options: Options) -> MainResult<()> {
     let mut brief = brief::parse(&fs::read_to_string(&options.brief)?)?;
-    if let Some(mode) = &options.mode {
-        brief.policy.agent_mode = Some(mode.clone());
-    }
-    options.mode = crate::configuration::selected_mode(&options.agent, &brief.policy);
+    options.mode = crate::configuration::effective_mode(
+        &options.agent,
+        &mut brief.policy,
+        options.mode.as_deref(),
+    );
     let before = git::snapshot(&options.repo)?;
     let artifacts = Artifacts::prepare(&options)?;
     let events_path = artifacts.events.clone();
@@ -171,8 +172,7 @@ pub(crate) async fn run_monitored(
             _ = tick.tick() => {
                 match processes::snapshot() {
                     Ok(table) => {
-                        let quiet = events::lock(shared)?.last_update;
-                        tracker.sample(&table, processes::SampleConfig { now: Instant::now(), quiet_since: quiet, threshold: options.spin, cpu_limit: options.spin_cpu });
+                        sample_resources(options, shared, tracker, &table)?;
                         write_pids(options, tracker)?;
                     }
                     Err(error) if !sampling_failed => { eprintln!("process sampling unavailable: {error}"); sampling_failed = true; }
@@ -181,6 +181,28 @@ pub(crate) async fn run_monitored(
             }
         }
     }
+}
+
+fn sample_resources(
+    options: &Options,
+    shared: &Shared,
+    tracker: &mut Tracker,
+    table: &[processes::ProcInfo],
+) -> MainResult<()> {
+    let quiet = events::lock(shared)?.last_update;
+    let config = processes::SampleConfig {
+        now: Instant::now(),
+        quiet_since: quiet,
+        threshold: options.spin,
+        cpu_limit: options.spin_cpu,
+    };
+    for process in tracker.sample(table, config) {
+        eprintln!(
+            "spinning: pid {} cpu {:.1}% for {}s: {}",
+            process.pid, process.cpu_percent, process.seconds, process.command
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn cleanup(options: &Options, shared: &Shared, tracker: &mut Tracker) -> MainResult<()> {
@@ -218,29 +240,8 @@ pub(crate) fn finalize(
     status: &mut Status,
     result: MainResult<client::Outcome>,
 ) -> MainResult<()> {
-    let (mut state, mut reason) = match result {
-        Ok(outcome) => {
-            status.error = outcome.detail;
-            (outcome.state, outcome.stop_reason)
-        }
-        Err(error) => {
-            status.error = Some(error.to_string());
-            (State::Failed, None)
-        }
-    };
     let journal = events::lock(shared)?;
-    apply_journal(status, &journal);
-    if let Some((forced, detail)) = &journal.termination {
-        state = *forced;
-        status.error = Some(detail.clone());
-    }
-    if reason.is_none() {
-        reason = journal.completion_reason.clone();
-    }
-    if let Err(error) = journal.check() {
-        status.error = Some(error.to_string());
-        state = State::Failed;
-    }
+    let (mut state, reason) = outcome_state(status, result, &journal);
     if let Err(error) = finish_diff(options, status) {
         status.error = Some(error.to_string());
         state = State::Failed;
@@ -252,6 +253,36 @@ pub(crate) fn finalize(
         status.error = Some(error.to_string());
     }
     Ok(())
+}
+
+fn outcome_state(
+    status: &mut Status,
+    result: MainResult<client::Outcome>,
+    journal: &events::Journal,
+) -> (State, Option<String>) {
+    let (mut state, mut reason) = match result {
+        Ok(outcome) => {
+            status.error = outcome.detail;
+            (outcome.state, outcome.stop_reason)
+        }
+        Err(error) => {
+            status.error = Some(error.to_string());
+            (State::Failed, None)
+        }
+    };
+    apply_journal(status, journal);
+    if let Some((forced, detail)) = &journal.termination {
+        state = *forced;
+        status.error = Some(detail.clone());
+    }
+    if reason.is_none() {
+        reason = journal.completion_reason.clone();
+    }
+    if let Err(error) = journal.check() {
+        status.error = Some(error.to_string());
+        state = State::Failed;
+    }
+    (state, reason)
 }
 
 fn apply_journal(status: &mut Status, journal: &events::Journal) {
@@ -295,6 +326,126 @@ mod tests {
             artifacts.handover.file_name(),
             Some(std::ffi::OsStr::new("task.v2.md"))
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod outcome_tests {
+    use super::outcome_state;
+    use crate::{
+        MainResult,
+        client::Outcome,
+        events,
+        status::{self, State},
+    };
+    use std::time::Instant;
+
+    #[test]
+    fn errors_and_watchdog_override_cancelled_responses_without_losing_metadata() -> MainResult<()>
+    {
+        let shared = events::Journal::memory(Instant::now());
+        let mut status = status::fixture()?;
+        let mut journal = events::lock(&shared)?;
+        journal.session = Some("fake-session".into());
+        journal.mode = Some("read-only".into());
+        journal.completion_reason = Some("cancelled".into());
+        let (state, reason) = outcome_state(&mut status, Err("3 continuations".into()), &journal);
+        assert_failed_metadata(state, reason, &status);
+        for forced in [State::Stalled, State::Cancelled] {
+            journal.termination = Some((forced, "runner cancellation".into()));
+            let result = Ok(Outcome {
+                state: State::Done,
+                stop_reason: Some("end_turn".into()),
+                detail: None,
+            });
+            let (state, reason) = outcome_state(&mut status, result, &journal);
+            assert_eq!(state, forced);
+            assert_eq!(reason.as_deref(), Some("end_turn"));
+            assert_eq!(status.error.as_deref(), Some("runner cancellation"));
+        }
+        journal.error = Some("disk failure".into());
+        let (state, _) = outcome_state(&mut status, Err("crash".into()), &journal);
+        assert_eq!(state, State::Failed);
+        assert_eq!(
+            status.error.as_deref(),
+            Some("event log failed: disk failure")
+        );
+        Ok(())
+    }
+    fn assert_failed_metadata(
+        state: State,
+        reason: Option<String>,
+        status: &crate::status::Status,
+    ) {
+        assert_eq!(state, State::Failed);
+        assert_eq!(reason.as_deref(), Some("cancelled"));
+        assert_eq!(status.session_id.as_deref(), Some("fake-session"));
+        assert_eq!(status.mode.as_deref(), Some("read-only"));
+        assert_eq!(status.error.as_deref(), Some("3 continuations"));
+    }
+}
+
+#[cfg(test)]
+mod artifact_tests {
+    use crate::{MainResult, cli::Options};
+
+    #[test]
+    fn output_root_moves_artifacts_and_events_stay_outside_the_vault() -> MainResult<()> {
+        let root = tempfile::tempdir()?;
+        let vault = root.path().join("vault");
+        std::fs::create_dir(&vault)?;
+        let brief = vault.join("brief.md");
+        std::fs::write(&brief, "Survey.")?;
+        let out = root.path().join("custom/artifacts");
+        let arguments = vec![
+            brief.display().to_string(),
+            "--repo".into(),
+            root.path().display().to_string(),
+            "--out".into(),
+            out.display().to_string(),
+            "--data-dir".into(),
+            root.path().join("data").display().to_string(),
+        ];
+        let options = Options::parse(&arguments)?;
+        let artifacts = super::Artifacts::prepare(&options)?;
+        assert_eq!(artifacts.directory, out.join("runs/brief"));
+        assert_eq!(artifacts.handover, out.join("handovers/brief.md"));
+        assert!(!vault.join("runs/brief").exists());
+        assert!(!vault.join("handovers/brief.md").exists());
+        assert!(!artifacts.events.starts_with(vault.canonicalize()?));
+        assert!(!artifacts.directory.join("events.jsonl").exists());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod forced_stop_tests {
+    use crate::{
+        MainResult,
+        client::Outcome,
+        events,
+        status::{self, State},
+    };
+    use std::time::Instant;
+
+    #[test]
+    fn acknowledged_cancel_keeps_stop_reason_but_cannot_override_forced_state() -> MainResult<()> {
+        let shared = events::Journal::memory(Instant::now());
+        let mut status = status::fixture()?;
+        let mut journal = events::lock(&shared)?;
+        for forced in [State::Stalled, State::Cancelled] {
+            journal.termination = Some((forced, "runner deadline or SIGINT".into()));
+            let result = Ok(Outcome {
+                state: State::Cancelled,
+                stop_reason: Some("cancelled".into()),
+                detail: None,
+            });
+            let (state, reason) = super::outcome_state(&mut status, result, &journal);
+            assert_eq!(state, forced);
+            assert_eq!(reason.as_deref(), Some("cancelled"));
+            assert_eq!(status.error.as_deref(), Some("runner deadline or SIGINT"));
+        }
         Ok(())
     }
 }

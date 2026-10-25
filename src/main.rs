@@ -100,3 +100,29 @@ fn help() -> String {
     text.push_str(cli::FLAGS);
     text
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn help_lists_modes_and_flags() {
+        let help = super::help();
+        for flag in [
+            "run",
+            "doctor",
+            "reply",
+            "--agent",
+            "--repo",
+            "--effort",
+            "--data-dir",
+            "--mode",
+            "--out",
+            "--idle-limit-secs",
+            "--total-limit-secs",
+            "--sample-secs",
+            "--spin-cpu",
+            "--spin-secs",
+        ] {
+            assert!(help.contains(flag), "{flag}");
+        }
+    }
+}

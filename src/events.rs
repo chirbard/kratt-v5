@@ -15,7 +15,7 @@ use crate::policy::Decision;
 pub type Shared = Arc<Mutex<Journal>>;
 
 pub struct Journal {
-    file: File,
+    file: Option<File>,
     pub last_update: Instant,
     pub text: String,
     pub message_open: bool,
@@ -63,35 +63,18 @@ impl Journal {
             .truncate(true)
             .write(true)
             .open(path)?;
-        Ok(Arc::new(Mutex::new(Self {
-            file,
-            last_update: Instant::now(),
-            text: String::new(),
-            message_open: false,
-            replaying: false,
-            tools: HashMap::new(),
-            decisions: Vec::new(),
-            session: None,
-            model: None,
-            effort: None,
-            mode: None,
-            mode_supported: None,
-            cancelling: false,
-            termination: None,
-            completion_reason: None,
-            error: None,
-            final_process_table: Vec::new(),
-            usage: Usage::default(),
-            quota: Value::Null,
-            pending_prompts: HashSet::new(),
-        })))
+        Ok(Self::new(Some(file), Usage::default(), Instant::now()))
     }
 
     pub fn append(path: &Path, usage: Usage) -> MainResult<Shared> {
         let file = OpenOptions::new().create(true).append(true).open(path)?;
-        Ok(Arc::new(Mutex::new(Self {
+        Ok(Self::new(Some(file), usage, Instant::now()))
+    }
+
+    fn new(file: Option<File>, usage: Usage, now: Instant) -> Shared {
+        Arc::new(Mutex::new(Self {
             file,
-            last_update: Instant::now(),
+            last_update: now,
             text: String::new(),
             message_open: false,
             replaying: false,
@@ -110,7 +93,12 @@ impl Journal {
             usage,
             quota: Value::Null,
             pending_prompts: HashSet::new(),
-        })))
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn memory(now: Instant) -> Shared {
+        Self::new(None, Usage::default(), now)
     }
 
     pub fn wire(&mut self, line: &str, direction: LineDirection) {
@@ -138,20 +126,12 @@ impl Journal {
     }
 
     fn prompt_result(&mut self, message: &Value) {
-        let key = id_key(&message["id"]);
-        let Some(key) = key else {
-            return;
-        };
-        if !self.pending_prompts.remove(&key) {
-            return;
-        }
-        let usage = &message["result"]["usage"];
-        add_usage(&mut self.usage.total, usage, "totalTokens");
-        add_usage(&mut self.usage.input, usage, "inputTokens");
-        add_usage(&mut self.usage.cached_read, usage, "cachedReadTokens");
-        add_usage(&mut self.usage.output, usage, "outputTokens");
-        add_usage(&mut self.usage.thought, usage, "thoughtTokens");
-        self.quota = message["result"]["_meta"]["quota"].clone();
+        prompt_usage(
+            &mut self.pending_prompts,
+            &mut self.usage,
+            &mut self.quota,
+            message,
+        );
     }
 
     pub fn record(&mut self, mut event: Value) {
@@ -163,9 +143,11 @@ impl Journal {
     }
 
     fn write(&mut self, event: &Value) -> MainResult<()> {
-        serde_json::to_writer(&mut self.file, event)?;
-        self.file.write_all(b"\n")?;
-        self.file.flush()?;
+        if let Some(file) = &mut self.file {
+            serde_json::to_writer(&mut *file, event)?;
+            file.write_all(b"\n")?;
+            file.flush()?;
+        }
         Ok(())
     }
 
@@ -195,6 +177,27 @@ impl Journal {
     }
 }
 
+fn prompt_usage(
+    pending: &mut HashSet<String>,
+    usage: &mut Usage,
+    quota: &mut Value,
+    message: &Value,
+) {
+    let Some(key) = id_key(&message["id"]) else {
+        return;
+    };
+    if !pending.remove(&key) {
+        return;
+    }
+    let reported = &message["result"]["usage"];
+    add_usage(&mut usage.total, reported, "totalTokens");
+    add_usage(&mut usage.input, reported, "inputTokens");
+    add_usage(&mut usage.cached_read, reported, "cachedReadTokens");
+    add_usage(&mut usage.output, reported, "outputTokens");
+    add_usage(&mut usage.thought, reported, "thoughtTokens");
+    *quota = message["result"]["_meta"]["quota"].clone();
+}
+
 fn id_key(value: &Value) -> Option<String> {
     if let Some(number) = value.as_u64() {
         return Some(number.to_string());
@@ -222,5 +225,57 @@ pub fn lock(shared: &Shared) -> MainResult<std::sync::MutexGuard<'_, Journal>> {
     match shared.lock() {
         Ok(journal) => Ok(journal),
         Err(_) => Err("runner journal lock poisoned".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Usage, prompt_usage};
+    use serde_json::{Value, json};
+    use std::collections::HashSet;
+
+    #[test]
+    fn only_matching_prompt_responses_count_once_and_last_quota_wins() {
+        let mut pending = HashSet::new();
+        let mut usage = Usage::default();
+        let mut quota = Value::Null;
+        for turn in 1..=4 {
+            let response = json!({"id":turn,"result":{
+                "usage":{"totalTokens":10,"inputTokens":4,"cachedReadTokens":1,
+                    "outputTokens":5,"thoughtTokens":2}, "_meta":{"quota":{"left":8-turn}}
+            }});
+            prompt_usage(&mut pending, &mut usage, &mut quota, &response);
+            pending.insert(turn.to_string());
+            prompt_usage(&mut pending, &mut usage, &mut quota, &response);
+            prompt_usage(&mut pending, &mut usage, &mut quota, &response);
+            assert_eq!(usage.total, turn * 10);
+            assert_eq!(usage.input, turn * 4);
+            assert_eq!(usage.cached_read, turn);
+            assert_eq!(usage.output, turn * 5);
+            assert_eq!(usage.thought, turn * 2);
+            assert_eq!(quota["left"], 8 - turn);
+        }
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn absent_or_invalid_usage_is_zero_and_string_ids_work() {
+        let mut pending = HashSet::from(["prompt".into()]);
+        let mut usage = Usage::default();
+        let mut quota = json!({"old":true});
+        prompt_usage(
+            &mut pending,
+            &mut usage,
+            &mut quota,
+            &json!({"id":"prompt",
+            "result":{"usage":{"totalTokens":-1,"inputTokens":"bad"}}}),
+        );
+        assert_eq!(usage.total, 0);
+        assert_eq!(usage.input, 0);
+        assert_eq!(usage.cached_read, 0);
+        assert_eq!(usage.output, 0);
+        assert_eq!(usage.thought, 0);
+        assert!(quota.is_null());
+        assert!(pending.is_empty());
     }
 }

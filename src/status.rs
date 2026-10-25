@@ -78,6 +78,16 @@ impl Status {
         events_path: PathBuf,
         policy: Policy,
     ) -> Self {
+        Self::start_at(options, before, events_path, policy, events::now())
+    }
+
+    pub(crate) fn start_at(
+        options: &Options,
+        before: Snapshot,
+        events_path: PathBuf,
+        policy: Policy,
+        now: u128,
+    ) -> Self {
         Self {
             state: State::Running,
             stop_reason: None,
@@ -92,7 +102,7 @@ impl Status {
             session_id: None,
             repo: options.repo.clone(),
             policy,
-            started: events::now(),
+            started: now,
             ended: None,
             permission_decisions: 0,
             diff_stat: DiffStat {
@@ -111,12 +121,21 @@ impl Status {
     }
 
     pub fn finish(&mut self, state: State, stop_reason: Option<String>) -> MainResult<()> {
+        self.finish_at(state, stop_reason, events::now())
+    }
+
+    fn finish_at(
+        &mut self,
+        state: State,
+        stop_reason: Option<String>,
+        now: u128,
+    ) -> MainResult<()> {
         if self.state != State::Running || state == State::Running {
             return Err("only running -> terminal status transitions are valid".into());
         }
         self.state = state;
         self.stop_reason = stop_reason;
-        self.ended = Some(events::now());
+        self.ended = Some(now);
         Ok(())
     }
 
@@ -131,7 +150,18 @@ impl Status {
 }
 
 pub fn handover(path: &Path, journal: &Journal, status: &Status) -> MainResult<()> {
-    let mut text = journal.text.clone();
+    atomic_write(
+        path,
+        render_handover(&journal.text, &journal.decisions, status).as_bytes(),
+    )
+}
+
+fn render_handover(
+    message: &str,
+    decisions: &[crate::policy::Decision],
+    status: &Status,
+) -> String {
+    let mut text = message.to_owned();
     text.push('\n');
     if status.state != State::Done {
         text.push_str(&format!("\nRunner state: {:?}\n", status.state));
@@ -156,7 +186,7 @@ pub fn handover(path: &Path, journal: &Journal, status: &Status) -> MainResult<(
         text.push('\n');
     }
     let mut heading = false;
-    for decision in &journal.decisions {
+    for decision in decisions {
         if decision.allowed {
             continue;
         }
@@ -169,7 +199,7 @@ pub fn handover(path: &Path, journal: &Journal, status: &Status) -> MainResult<(
             decision.rule, decision.tool_call
         ));
     }
-    atomic_write(path, text.as_bytes())
+    text
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> MainResult<()> {
@@ -213,6 +243,134 @@ mod tests {
             assert_eq!(status.state, state);
             assert!(status.ended.is_some());
             assert!(status.finish(State::Failed, None).is_err());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn fixture() -> MainResult<Status> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "state":"running", "stop_reason":null, "agent":"codex",
+        "adapter_version":"override (unverified)", "model":null,"effort":null,
+        "mode":null,"mode_supported":null,"session_id":"same", "repo":"/repo",
+        "policy":{},"started":100,"ended":null,"permission_decisions":0,
+        "diff_stat":{"before":{"head":null,"stat":"","worktree":""},
+            "after":null,"committed":""},
+        "events_path":"/data/runs/brief/events.jsonl",
+        "resources":ResourceStatus::default(), "usage":events::Usage::default(),
+        "quota":null,"error":null
+    }))?)
+}
+
+#[cfg(test)]
+mod rendering_tests {
+    use super::{State, fixture, render_handover};
+    use crate::{
+        MainResult,
+        policy::Decision,
+        processes::{Reaped, Spinning},
+    };
+    use serde_json::json;
+
+    #[test]
+    fn status_transitions_take_an_explicit_clock_and_keep_terminal_states_final() -> MainResult<()>
+    {
+        for state in [State::Done, State::Failed, State::Stalled, State::Cancelled] {
+            let mut status = fixture()?;
+            assert!(status.finish_at(State::Running, None, 200).is_err());
+            status.finish_at(state, Some("end_turn".into()), 200_100)?;
+            assert_eq!(status.state, state);
+            assert_eq!(status.ended, Some(200_100));
+            assert_eq!(status.stop_reason.as_deref(), Some("end_turn"));
+            assert!(status.finish_at(State::Failed, None, 300_100).is_err());
+            assert_eq!(status.ended, Some(200_100));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn handover_has_only_last_text_all_rejections_and_resource_warnings() -> MainResult<()> {
+        let mut status = fixture()?;
+        status.state = State::Done;
+        status.resources.spinning.push(Spinning {
+            pid: 42,
+            command: "spinner".into(),
+            cpu_percent: 96.0,
+            seconds: 200,
+        });
+        status.resources.reaped.push(Reaped {
+            pid: 42,
+            command: "spinner".into(),
+        });
+        let rejected = Decision {
+            allowed: false,
+            rule: "unmatched action".into(),
+            tool_call: json!({"command":"git push"}),
+            option_id: Some("cancel".into()),
+        };
+        let allowed = Decision {
+            allowed: true,
+            ..rejected.clone()
+        };
+        let text = render_handover(
+            "Last turn handover.\n",
+            &[allowed, rejected.clone(), rejected],
+            &status,
+        );
+        assert!(text.starts_with("Last turn handover.\n"));
+        assert_eq!(text.matches("## Rejected permissions").count(), 1);
+        assert_eq!(text.matches("git push").count(), 2);
+        assert_eq!(text.matches("unmatched action").count(), 2);
+        assert!(text.contains("Spinning pid 42 (96.0% CPU for 200s)"));
+        assert!(text.contains("Reaped pid 42: `spinner`"));
+        assert!(!text.contains("Runner state"));
+        Ok(())
+    }
+
+    #[test]
+    fn partial_answer_and_failure_detail_survive_a_crash_or_deadline() -> MainResult<()> {
+        for state in [State::Failed, State::Stalled, State::Cancelled] {
+            let mut status = fixture()?;
+            status.state = state;
+            status.error = Some("failure detail".into());
+            let text = render_handover("Partial answer before crash", &[], &status);
+            assert!(text.contains("Partial answer before crash"));
+            assert!(text.contains(&format!("Runner state: {state:?}")));
+            assert!(text.contains("Runner detail: failure detail"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod rejection_tests {
+    use crate::{MainResult, policy::Decision};
+    use serde_json::json;
+
+    #[test]
+    fn all_four_refusals_are_listed_and_only_last_turn_text_is_rendered() -> MainResult<()> {
+        let mut status = super::fixture()?;
+        status.state = super::State::Failed;
+        let decision = Decision {
+            allowed: false,
+            rule: "default: reject unmatched or insufficiently described action".into(),
+            tool_call: json!({"command":"cargo clippy --all-targets -- -D warnings"}),
+            option_id: Some("cancel".into()),
+        };
+        for count in 1..=4 {
+            let message = format!("Cancelled turn {count}.\n");
+            let text = super::render_handover(&message, &vec![decision.clone(); count], &status);
+            assert!(text.starts_with(&message));
+            assert_eq!(
+                text.matches("cargo clippy --all-targets -- -D warnings")
+                    .count(),
+                count
+            );
+            assert_eq!(text.matches(&decision.rule).count(), count);
+            if count > 1 {
+                assert!(!text.contains(&format!("Cancelled turn {}", count - 1)));
+            }
         }
         Ok(())
     }

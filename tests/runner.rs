@@ -9,23 +9,6 @@ use tempfile::TempDir;
 
 type TestResult<Output> = Result<Output, Box<dyn std::error::Error + Send + Sync>>;
 
-#[path = "runner/mode_and_out.rs"]
-mod mode_and_out;
-
-#[path = "runner/continuations.rs"]
-mod continuations;
-
-// These tests exercise one-second deadlines and CPU saturation. Keep unrelated
-// process trees apart; concurrency tests explicitly spawn their own pairs.
-static PROCESS_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn process_test_guard() -> std::sync::MutexGuard<'static, ()> {
-    match PROCESS_TEST.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
 #[path = "runner/concurrency.rs"]
 mod concurrency;
 
@@ -144,6 +127,13 @@ impl Fixture {
 
     fn assert_allowed_output(&self) -> TestResult<()> {
         assert_allowed_status(&self.status()?);
+        assert_eq!(self.status()?["mode"], "workspace-write");
+        assert_eq!(self.status()?["mode_supported"], true);
+        assert_eq!(self.status()?["session_id"], "fake-session");
+        assert_eq!(
+            self.status()?["repo"],
+            serde_json::json!(self.repo.canonicalize()?)
+        );
         let events = self.events()?;
         assert_allowed_wire(&events);
         assert_allowed_permission(&events)?;
@@ -206,9 +196,7 @@ fn permission(events: &[Value]) -> TestResult<&Value> {
     Err("missing permission audit".into())
 }
 
-#[test]
 fn allowed_turn_records_wire_policy_config_and_diff() -> TestResult<()> {
-    let _serial = process_test_guard();
     let fixture = Fixture::new()?;
     let output = run(fixture
         .command("allow")
@@ -259,26 +247,7 @@ fn assert_allowed_permission(events: &[Value]) -> TestResult<()> {
 }
 
 #[test]
-fn rejected_turn_is_visible_in_handover_and_audit() -> TestResult<()> {
-    let _serial = process_test_guard();
-    let fixture = Fixture::new()?;
-    assert!(run(&mut fixture.command("reject"))?.status.success());
-    fixture.assert_finished("done")?;
-    let events = fixture.events()?;
-    assert_eq!(permission(&events)?["allowed"], false);
-    assert_eq!(permission(&events)?["option_id"], "no-once");
-    let handover = fs::read_to_string(&fixture.handover)?;
-    assert!(handover.contains("## Rejected permissions"));
-    assert!(handover.contains("git push"));
-    assert!(!handover.contains("Intermediate commentary"));
-    assert!(!handover.contains("Private reasoning"));
-    assert_eq!(fixture.status()?["diff_stat"]["after"]["stat"], "");
-    Ok(())
-}
-
-#[test]
 fn watchdog_cancels_and_kills_descendants() -> TestResult<()> {
-    let _serial = process_test_guard();
     let fixture = Fixture::new()?;
     let started = Instant::now();
     assert!(!run(&mut fixture.command("stall"))?.status.success());
@@ -298,229 +267,9 @@ fn watchdog_cancels_and_kills_descendants() -> TestResult<()> {
     Ok(())
 }
 
-#[test]
-fn crash_mid_turn_is_failed_with_partial_handover() -> TestResult<()> {
-    let _serial = process_test_guard();
-    let fixture = Fixture::new()?;
-    assert!(!run(&mut fixture.command("crash"))?.status.success());
-    fixture.assert_finished("failed")?;
-    assert!(fixture.status()?["error"].is_string());
-    assert!(fs::read_to_string(&fixture.handover)?.contains("Partial answer before crash"));
-    assert!(wire_has(&fixture.events()?, "from_agent", "session/update"));
-    Ok(())
-}
-
-#[test]
-fn total_limit_wins_despite_continuing_updates() -> TestResult<()> {
-    let _serial = process_test_guard();
-    let fixture = Fixture::new()?;
-    assert!(
-        !run(fixture.command("total").args(["--total-limit-secs", "2"]))?
-            .status
-            .success()
-    );
-    fixture.assert_finished("stalled")?;
-    assert!(
-        fixture.status()?["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("total deadline")
-    );
-    assert!(wire_has(&fixture.events()?, "to_agent", "session/cancel"));
-    Ok(())
-}
-
-#[test]
-fn persistent_options_are_never_selected() -> TestResult<()> {
-    let _serial = process_test_guard();
-    let fixture = Fixture::new()?;
-    assert!(run(&mut fixture.command("no-once"))?.status.success());
-    let events = fixture.events()?;
-    assert_eq!(permission(&events)?["allowed"], false);
-    assert!(permission(&events)?["option_id"].is_null());
-    assert!(fs::read_to_string(&fixture.handover)?.contains("required once option not offered"));
-    Ok(())
-}
-
-#[test]
-fn prompt_response_determines_all_v1_stop_reasons() -> TestResult<()> {
-    let _serial = process_test_guard();
-    for (reason, state) in [
-        ("end_turn", "done"),
-        ("max_tokens", "failed"),
-        ("max_turn_requests", "failed"),
-        ("refusal", "failed"),
-        ("cancelled", "cancelled"),
-    ] {
-        let fixture = Fixture::new()?;
-        let output = run(&mut fixture.command(&format!("stop-{reason}")))?;
-        assert_eq!(output.status.success(), state == "done");
-        fixture.assert_finished(state)?;
-        assert_eq!(fixture.status()?["stop_reason"], reason);
-    }
-    Ok(())
-}
-
-#[test]
-fn final_text_does_not_finish_turn_and_post_turn_hang_is_bounded() -> TestResult<()> {
-    let _serial = process_test_guard();
-    let fixture = Fixture::new()?;
-    let started = Instant::now();
-    assert!(run(&mut fixture.command("delay"))?.status.success());
-    assert!(started.elapsed() >= Duration::from_millis(400));
-    assert!(run(&mut fixture.command("after-output"))?.status.success());
-    fixture.assert_finished("done")?;
-    Ok(())
-}
-
-#[test]
-fn initialization_is_bounded_and_v2_is_rejected() -> TestResult<()> {
-    let _serial = process_test_guard();
-    for (scenario, state) in [("setup-stall", "stalled"), ("v2", "failed")] {
-        let fixture = Fixture::new()?;
-        assert!(!run(&mut fixture.command(scenario))?.status.success());
-        fixture.assert_finished(state)?;
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
-fn sigint_cancels_the_active_turn() -> TestResult<()> {
-    let _serial = process_test_guard();
-    let fixture = Fixture::new()?;
-    let child = fixture.command("interrupt").spawn()?;
-    let started = Instant::now();
-    loop {
-        if fixture.events_path().is_file()
-            && fs::read_to_string(fixture.events_path())?.contains("Partial answer before stall")
-        {
-            break;
-        }
-        assert!(started.elapsed() < Duration::from_secs(4));
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(
-        Command::new("kill")
-            .args(["-INT", &child.id().to_string()])
-            .status()?
-            .success()
-    );
-    assert!(!wait(child)?.status.success());
-    fixture.assert_finished("cancelled")?;
-    assert!(wire_has(&fixture.events()?, "to_agent", "session/cancel"));
-    Ok(())
-}
-
-#[test]
-fn help_lists_modes_and_flags() -> TestResult<()> {
-    let _serial = process_test_guard();
-    let output = Command::new(env!("CARGO_BIN_EXE_kratt-v5"))
-        .arg("--help")
-        .output()?;
-    assert!(output.status.success());
-    let help = String::from_utf8(output.stdout)?;
-    for flag in [
-        "run",
-        "doctor",
-        "--agent",
-        "--repo",
-        "--effort",
-        "--data-dir",
-        "--mode",
-        "--out",
-        "--idle-limit-secs",
-        "--total-limit-secs",
-        "--sample-secs",
-        "--spin-cpu",
-        "--spin-secs",
-    ] {
-        assert!(help.contains(flag), "{flag}");
-    }
-    Ok(())
-}
-
-#[test]
-fn events_stay_outside_the_vault() -> TestResult<()> {
-    let _serial = process_test_guard();
-    let fixture = Fixture::new()?;
-    assert!(run(&mut fixture.command("stop-end_turn"))?.status.success());
-    fixture.assert_finished("done")?;
-    let Some(vault) = fixture.brief.parent() else {
-        return Err("fixture brief has no vault directory".into());
-    };
-    assert!(
-        !fixture
-            .events_path()
-            .canonicalize()?
-            .starts_with(vault.canonicalize()?)
-    );
-    assert!(!fixture.run.join("events.jsonl").exists());
-    assert!(wire_has(&fixture.events()?, "to_agent", "session/prompt"));
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
-fn detached_spinner_is_reported_reaped_and_remains_a_safe_pid_record() -> TestResult<()> {
-    let _serial = process_test_guard();
-    require_ps()?;
-    let fixture = Fixture::new()?;
-    let output = run(fixture.command("spin").args([
-        "--idle-limit-secs",
-        "10",
-        "--sample-secs",
-        "1",
-        "--spin-secs",
-        "2",
-        "--spin-cpu",
-        "90",
-    ]))?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_spinner_artifacts(&fixture)
-}
-
-fn assert_spinner_artifacts(fixture: &Fixture) -> TestResult<()> {
-    let status = fixture.status()?;
-    let spinning = status["resources"]["spinning"]
-        .as_array()
-        .ok_or("spinning missing")?;
-    let reaped = status["resources"]["reaped"]
-        .as_array()
-        .ok_or("reaped missing")?;
-    assert!(!spinning.is_empty());
-    assert!(!reaped.is_empty());
-    let pids: Value =
-        serde_json::from_slice(&fs::read(fixture.data.join("runs/brief/pids.json"))?)?;
-    let spinner = fs::read_to_string(fixture.repo.join("spinner.pid"))?;
-    let spinner_pid = spinner.parse::<u32>()?;
-    assert_reported_pid(spinning, spinner_pid);
-    assert_reported_pid(reaped, spinner_pid);
-    let records = pids.as_array().ok_or("pids must be an array")?;
-    let mut found = false;
-    for entry in records {
-        if entry["pid"] == spinner_pid {
-            found = true;
-        }
-    }
-    assert!(found);
-    let doctor = Command::new(env!("CARGO_BIN_EXE_kratt-v5"))
-        .args(["doctor", "--data-dir"])
-        .arg(&fixture.data)
-        .output()?;
-    assert!(doctor.status.success());
-    assert!(String::from_utf8(doctor.stdout)?.is_empty());
-    Ok(())
-}
-
 #[cfg(unix)]
 #[test]
 fn doctor_lists_and_kills_a_persisted_live_sleeper() -> TestResult<()> {
-    let _serial = process_test_guard();
     require_ps()?;
     let fixture = Fixture::new()?;
     let mut sleeper = Command::new("sleep").arg("60").spawn()?;
@@ -584,3 +333,48 @@ fn assert_reported_pid(entries: &[Value], pid: u32) {
 
 #[path = "runner/reply.rs"]
 mod reply;
+
+fn crash_mid_turn_is_failed_with_partial_handover() -> TestResult<()> {
+    let fixture = Fixture::new()?;
+    assert!(!run(&mut fixture.command("crash"))?.status.success());
+    fixture.assert_finished("failed")?;
+    assert!(fixture.status()?["error"].is_string());
+    assert!(fs::read_to_string(&fixture.handover)?.contains("Partial answer before crash"));
+    assert!(wire_has(&fixture.events()?, "from_agent", "session/update"));
+    Ok(())
+}
+
+fn final_text_does_not_finish_turn_and_post_turn_hang_is_bounded() -> TestResult<()> {
+    let fixture = Fixture::new()?;
+    let started = Instant::now();
+    assert!(run(&mut fixture.command("delay"))?.status.success());
+    assert!(started.elapsed() >= Duration::from_millis(400));
+    assert!(run(&mut fixture.command("after-output"))?.status.success());
+    fixture.assert_finished("done")?;
+    Ok(())
+}
+
+fn initialization_is_bounded_and_v2_is_rejected() -> TestResult<()> {
+    for (scenario, state) in [("setup-stall", "stalled"), ("v2", "failed")] {
+        let fixture = Fixture::new()?;
+        assert!(!run(&mut fixture.command(scenario))?.status.success());
+        fixture.assert_finished(state)?;
+    }
+    Ok(())
+}
+
+#[path = "runner/continuation_wiring.rs"]
+mod continuation_wiring;
+
+#[test]
+fn acp_messages_permissions_artifacts_and_shutdown() -> TestResult<()> {
+    allowed_turn_records_wire_policy_config_and_diff()?;
+    continuation_wiring::rejection_continues_same_session_to_done_with_last_handover()?;
+    crash_mid_turn_is_failed_with_partial_handover()?;
+    final_text_does_not_finish_turn_and_post_turn_hang_is_bounded()?;
+    initialization_is_bounded_and_v2_is_rejected()?;
+    configuration_wiring::configuration_errors_stop_before_prompt_and_missing_mode_continues()
+}
+
+#[path = "runner/configuration_wiring.rs"]
+mod configuration_wiring;
