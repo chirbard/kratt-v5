@@ -269,7 +269,10 @@ def permission(codex=False):
 def descendant():
     # A descendant keeps inherited pipes open. SDK cleanup must kill it too.
     child_code = "from pathlib import Path; import time\np=Path('heartbeat');\nwhile True:\n p.write_text(str(time.time_ns())); time.sleep(.05)"
-    subprocess.Popen([sys.executable, "-c", child_code])
+    child = subprocess.Popen([sys.executable, "-c", child_code],
+                             start_new_session=SCENARIO == "detached-interrupt")
+    if SCENARIO == "detached-interrupt":
+        Path("heartbeat.pid").write_text(str(child.pid))
 
 
 def detached_spinner():
@@ -347,7 +350,7 @@ def prompt(request, turn):
         text("Partial answer before crash.")
         print("deliberate fake crash", file=sys.stderr, flush=True)
         os._exit(17)
-    if SCENARIO in ("stall", "total", "interrupt"):
+    if SCENARIO in ("stall", "total", "interrupt", "detached-interrupt"):
         text("Partial answer before stall.")
         hang(SCENARIO == "total")
     if SCENARIO in ("allow", "reject", "no-once"):

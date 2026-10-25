@@ -15,6 +15,20 @@ mod mode_and_out;
 #[path = "runner/continuations.rs"]
 mod continuations;
 
+// These tests exercise one-second deadlines and CPU saturation. Keep unrelated
+// process trees apart; concurrency tests explicitly spawn their own pairs.
+static PROCESS_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn process_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    match PROCESS_TEST.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+#[path = "runner/concurrency.rs"]
+mod concurrency;
+
 struct Fixture {
     _root: TempDir,
     repo: PathBuf,
@@ -194,6 +208,7 @@ fn permission(events: &[Value]) -> TestResult<&Value> {
 
 #[test]
 fn allowed_turn_records_wire_policy_config_and_diff() -> TestResult<()> {
+    let _serial = process_test_guard();
     let fixture = Fixture::new()?;
     let output = run(fixture
         .command("allow")
@@ -245,6 +260,7 @@ fn assert_allowed_permission(events: &[Value]) -> TestResult<()> {
 
 #[test]
 fn rejected_turn_is_visible_in_handover_and_audit() -> TestResult<()> {
+    let _serial = process_test_guard();
     let fixture = Fixture::new()?;
     assert!(run(&mut fixture.command("reject"))?.status.success());
     fixture.assert_finished("done")?;
@@ -262,6 +278,7 @@ fn rejected_turn_is_visible_in_handover_and_audit() -> TestResult<()> {
 
 #[test]
 fn watchdog_cancels_and_kills_descendants() -> TestResult<()> {
+    let _serial = process_test_guard();
     let fixture = Fixture::new()?;
     let started = Instant::now();
     assert!(!run(&mut fixture.command("stall"))?.status.success());
@@ -283,6 +300,7 @@ fn watchdog_cancels_and_kills_descendants() -> TestResult<()> {
 
 #[test]
 fn crash_mid_turn_is_failed_with_partial_handover() -> TestResult<()> {
+    let _serial = process_test_guard();
     let fixture = Fixture::new()?;
     assert!(!run(&mut fixture.command("crash"))?.status.success());
     fixture.assert_finished("failed")?;
@@ -294,6 +312,7 @@ fn crash_mid_turn_is_failed_with_partial_handover() -> TestResult<()> {
 
 #[test]
 fn total_limit_wins_despite_continuing_updates() -> TestResult<()> {
+    let _serial = process_test_guard();
     let fixture = Fixture::new()?;
     assert!(
         !run(fixture.command("total").args(["--total-limit-secs", "2"]))?
@@ -313,6 +332,7 @@ fn total_limit_wins_despite_continuing_updates() -> TestResult<()> {
 
 #[test]
 fn persistent_options_are_never_selected() -> TestResult<()> {
+    let _serial = process_test_guard();
     let fixture = Fixture::new()?;
     assert!(run(&mut fixture.command("no-once"))?.status.success());
     let events = fixture.events()?;
@@ -324,6 +344,7 @@ fn persistent_options_are_never_selected() -> TestResult<()> {
 
 #[test]
 fn prompt_response_determines_all_v1_stop_reasons() -> TestResult<()> {
+    let _serial = process_test_guard();
     for (reason, state) in [
         ("end_turn", "done"),
         ("max_tokens", "failed"),
@@ -342,6 +363,7 @@ fn prompt_response_determines_all_v1_stop_reasons() -> TestResult<()> {
 
 #[test]
 fn final_text_does_not_finish_turn_and_post_turn_hang_is_bounded() -> TestResult<()> {
+    let _serial = process_test_guard();
     let fixture = Fixture::new()?;
     let started = Instant::now();
     assert!(run(&mut fixture.command("delay"))?.status.success());
@@ -353,6 +375,7 @@ fn final_text_does_not_finish_turn_and_post_turn_hang_is_bounded() -> TestResult
 
 #[test]
 fn initialization_is_bounded_and_v2_is_rejected() -> TestResult<()> {
+    let _serial = process_test_guard();
     for (scenario, state) in [("setup-stall", "stalled"), ("v2", "failed")] {
         let fixture = Fixture::new()?;
         assert!(!run(&mut fixture.command(scenario))?.status.success());
@@ -364,6 +387,7 @@ fn initialization_is_bounded_and_v2_is_rejected() -> TestResult<()> {
 #[cfg(unix)]
 #[test]
 fn sigint_cancels_the_active_turn() -> TestResult<()> {
+    let _serial = process_test_guard();
     let fixture = Fixture::new()?;
     let child = fixture.command("interrupt").spawn()?;
     let started = Instant::now();
@@ -390,6 +414,7 @@ fn sigint_cancels_the_active_turn() -> TestResult<()> {
 
 #[test]
 fn help_lists_modes_and_flags() -> TestResult<()> {
+    let _serial = process_test_guard();
     let output = Command::new(env!("CARGO_BIN_EXE_kratt-v5"))
         .arg("--help")
         .output()?;
@@ -417,6 +442,7 @@ fn help_lists_modes_and_flags() -> TestResult<()> {
 
 #[test]
 fn events_stay_outside_the_vault() -> TestResult<()> {
+    let _serial = process_test_guard();
     let fixture = Fixture::new()?;
     assert!(run(&mut fixture.command("stop-end_turn"))?.status.success());
     fixture.assert_finished("done")?;
@@ -437,6 +463,7 @@ fn events_stay_outside_the_vault() -> TestResult<()> {
 #[cfg(unix)]
 #[test]
 fn detached_spinner_is_reported_reaped_and_remains_a_safe_pid_record() -> TestResult<()> {
+    let _serial = process_test_guard();
     require_ps()?;
     let fixture = Fixture::new()?;
     let output = run(fixture.command("spin").args([
@@ -493,6 +520,7 @@ fn assert_spinner_artifacts(fixture: &Fixture) -> TestResult<()> {
 #[cfg(unix)]
 #[test]
 fn doctor_lists_and_kills_a_persisted_live_sleeper() -> TestResult<()> {
+    let _serial = process_test_guard();
     require_ps()?;
     let fixture = Fixture::new()?;
     let mut sleeper = Command::new("sleep").arg("60").spawn()?;

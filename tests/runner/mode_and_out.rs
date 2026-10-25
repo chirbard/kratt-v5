@@ -43,6 +43,7 @@ fn assert_mode(fixture: &Fixture, expected: &str, requested: bool) -> TestResult
 
 #[test]
 fn policy_selects_mode_and_preserves_the_adapter_default() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     for (policy, expected, requested) in [
         ("", "workspace-write", false),
         ("  allow_write: []\n", "read-only", true),
@@ -77,6 +78,7 @@ fn policy_selects_mode_and_preserves_the_adapter_default() -> TestResult<()> {
 
 #[test]
 fn policy_override_then_cli_override_win() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     let fixture = Fixture::new()?;
     write_policy(
         &fixture,
@@ -122,6 +124,7 @@ fn assert_no_prompt(fixture: &Fixture, error: &str) -> TestResult<()> {
 
 #[test]
 fn full_access_overrides_fail_even_without_an_advertised_option() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     for scenario in ["stop-end_turn", "no-mode"] {
         for mode in ["agent-full-access", "other-full-access", "full-access"] {
             let fixture = Fixture::new()?;
@@ -142,6 +145,7 @@ fn full_access_overrides_fail_even_without_an_advertised_option() -> TestResult<
 
 #[test]
 fn agent_cli_mode_is_refused_before_prompt() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     let fixture = Fixture::new()?;
     assert!(
         !run(fixture.command("stop-end_turn").args(["--mode", "agent"]))?
@@ -154,6 +158,7 @@ fn agent_cli_mode_is_refused_before_prompt() -> TestResult<()> {
 
 #[test]
 fn unsafe_defaults_and_unapplied_or_unsupported_modes_fail() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     for (scenario, mode, error) in [
         ("unsafe-default", "read-only", "full-access mode"),
         ("ignore-mode", "read-only", "did not apply requested mode"),
@@ -173,6 +178,7 @@ fn unsafe_defaults_and_unapplied_or_unsupported_modes_fail() -> TestResult<()> {
 
 #[test]
 fn missing_mode_option_is_recorded_and_tolerated() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     let fixture = Fixture::new()?;
     assert!(
         run(fixture.command("no-mode").args(["--mode", "read-only"]))?
@@ -197,6 +203,7 @@ fn missing_mode_option_is_recorded_and_tolerated() -> TestResult<()> {
 
 #[test]
 fn out_moves_artifacts_and_leaves_events_in_the_data_directory() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     let mut fixture = Fixture::new()?;
     let original_run = fixture.run.clone();
     let original_handover = fixture.handover.clone();
@@ -221,6 +228,7 @@ fn out_moves_artifacts_and_leaves_events_in_the_data_directory() -> TestResult<(
 
 #[test]
 fn claude_policies_select_manual_mode() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     for policy in [
         "  allow_write: []\n",
         "  allow_commands: ['git commit']\n  allow_network: true\n",
@@ -248,6 +256,7 @@ fn claude_policies_select_manual_mode() -> TestResult<()> {
 
 #[test]
 fn claude_forbidden_overrides_fail_before_starting_adapter() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     for mode in ["auto", "bypassPermissions", "acceptEdits"] {
         for cli_override in [false, true] {
             let fixture = Fixture::new()?;
@@ -267,6 +276,7 @@ fn claude_forbidden_overrides_fail_before_starting_adapter() -> TestResult<()> {
 
 #[test]
 fn claude_policy_and_cli_overrides_keep_their_precedence() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     let fixture = Fixture::new()?;
     write_policy(&fixture, "  agent_mode: plan\n")?;
     for (arguments, expected) in [

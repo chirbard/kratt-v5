@@ -54,6 +54,7 @@ fn assert_rejected_handover(fixture: &Fixture, count: usize) -> TestResult<()> {
 
 #[test]
 fn rejection_continues_same_session_to_done_with_last_handover() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     let fixture = Fixture::new()?;
     assert!(run(&mut fixture.command("continue-once"))?.status.success());
     fixture.assert_finished("done")?;
@@ -72,6 +73,7 @@ fn rejection_continues_same_session_to_done_with_last_handover() -> TestResult<(
 
 #[test]
 fn fourth_rejection_fails_after_exactly_three_continuations() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     let fixture = Fixture::new()?;
     assert!(
         !run(&mut fixture.command("continue-limit"))?
@@ -96,6 +98,7 @@ fn fourth_rejection_fails_after_exactly_three_continuations() -> TestResult<()> 
 
 #[test]
 fn third_continuation_can_succeed() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     let fixture = Fixture::new()?;
     assert!(
         run(&mut fixture.command("continue-three"))?
@@ -109,6 +112,7 @@ fn third_continuation_can_succeed() -> TestResult<()> {
 
 #[test]
 fn old_rejection_does_not_continue_a_later_cancellation() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     let fixture = Fixture::new()?;
     assert!(
         !run(&mut fixture.command("continue-stale"))?
@@ -122,6 +126,7 @@ fn old_rejection_does_not_continue_a_later_cancellation() -> TestResult<()> {
 
 #[test]
 fn silent_final_turn_does_not_reuse_previous_turn_text() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     let fixture = Fixture::new()?;
     assert!(
         run(&mut fixture.command("continue-empty"))?
@@ -152,6 +157,7 @@ fn assert_cancelled(fixture: &Fixture, state: &str) -> TestResult<()> {
 
 #[test]
 fn watchdog_cancellation_after_rejection_is_never_continued() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     for scenario in ["reject-idle", "reject-total"] {
         let fixture = Fixture::new()?;
         assert!(
@@ -182,6 +188,7 @@ fn wait_for_rejection(fixture: &Fixture) -> TestResult<()> {
 #[cfg(unix)]
 #[test]
 fn sigint_cancellation_after_rejection_is_never_continued() -> TestResult<()> {
+    let _serial = super::process_test_guard();
     let fixture = Fixture::new()?;
     let child = fixture.command("reject-interrupt").spawn()?;
     wait_for_rejection(&fixture)?;

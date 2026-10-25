@@ -12,6 +12,7 @@ struct Artifacts {
     handover: PathBuf,
     events: PathBuf,
     _lock: RunLock,
+    _data_lock: RunLock,
 }
 
 struct RunLock {
@@ -20,6 +21,16 @@ struct RunLock {
 }
 
 struct WorkingDirectory(PathBuf);
+
+impl RunLock {
+    fn acquire(path: PathBuf) -> MainResult<Self> {
+        let file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)?;
+        Ok(Self { path, _file: file })
+    }
+}
 
 impl WorkingDirectory {
     fn enter(path: &Path) -> MainResult<Self> {
@@ -51,13 +62,11 @@ impl Artifacts {
         fs::create_dir_all(&directory)?;
         fs::create_dir_all(parent.join("handovers"))?;
         let path = directory.join("runner.lock");
-        let file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&path)?;
-        let lock = RunLock { path, _file: file };
+        let lock = RunLock::acquire(path)?;
         let events = options.data_dir.join("runs").join(name);
         fs::create_dir_all(&events)?;
+        // Different output roots can still share this event/PID namespace.
+        let data_lock = RunLock::acquire(events.join("runner.lock"))?;
         let events = events.canonicalize()?.join("events.jsonl");
         let mut handover_name = name.to_os_string();
         handover_name.push(".md");
@@ -66,6 +75,7 @@ impl Artifacts {
             handover: parent.join("handovers").join(handover_name),
             events,
             _lock: lock,
+            _data_lock: data_lock,
         })
     }
 }
