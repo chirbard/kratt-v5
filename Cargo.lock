@@ -697,6 +697,7 @@ name = "kratt-v5"
 version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
+ "libc",
  "serde",
  "serde_json",
  "serde_yaml_ng",

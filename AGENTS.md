@@ -39,6 +39,12 @@ declared. Keep it that way.
 Green unit tests are where verification starts, not where it ends. Run the
 whole runner against synthetic briefs and a fake stdio agent, inspect the
 status, event log and handover, and check cancellation kills descendants.
+While working, run only tests for the changed behaviour (`cargo test <name>`).
+Run clippy and the full suite once, at the end, and again if you change code after that run;
+when acceptance requires both
+parallel and sequential suites, run each once. Builds and tests heat the laptop,
+and the machine's security agents inspect every process start. Never edit an
+existing test to make it pass.
 Run `cargo test` and `cargo build --release` as well as the lint command.
 Say what you ran and what it printed. "Tests pass" is not a report.
 

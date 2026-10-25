@@ -16,7 +16,7 @@ pub const FLAGS: &str = "\nFlags:\n\
   --total-limit-secs <n>       Whole-run deadline (default: 1800)\n\
   --idle-limit-secs <n>        No session/update deadline (default: 300)\n\
   --cancel-grace-secs <n>      Grace before process-tree kill (default: 3)\n\
-  --sample-secs <n>            Process sampling interval (default: 5)\n\
+  --sample-secs <n>            Process sampling interval (default: 15)\n\
   --spin-cpu <n>               Spinning CPU threshold (default: 90)\n\
   --spin-secs <n>              Spinning duration threshold (default: 180)\n\
   --adapter <executable>      Override adapter for testing; no shell\n\
@@ -131,7 +131,7 @@ impl Options {
             total: Duration::from_secs(1800),
             idle: Duration::from_secs(300),
             grace: Duration::from_secs(3),
-            sample: Duration::from_secs(5),
+            sample: Duration::from_secs(15),
             spin_cpu: 90.0,
             spin: Duration::from_secs(180),
             adapter: None,
@@ -263,4 +263,16 @@ fn seconds(value: &str) -> MainResult<Duration> {
         return Err("deadline must be between 1 second and 365 days".into());
     }
     Ok(Duration::from_secs(seconds))
+}
+
+#[cfg(test)]
+mod sampling_tests {
+    #[test]
+    fn sampling_defaults_allow_many_observations_before_spinning() {
+        let options = super::Options::defaults("brief.md".into());
+        assert_eq!(options.sample.as_secs(), 15);
+        assert_eq!(options.spin.as_secs(), 180);
+        assert!(options.spin >= options.sample * 3);
+        assert!(super::FLAGS.contains("interval (default: 15)"));
+    }
 }

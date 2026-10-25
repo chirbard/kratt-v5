@@ -9,6 +9,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::MainResult;
 
+#[cfg(target_os = "macos")]
+mod macos; // In-process libproc snapshots and interval CPU accounting
+
+#[cfg(target_os = "macos")]
+pub use macos::snapshot;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ProcInfo {
     pub pid: u32,
@@ -187,6 +193,7 @@ impl Tracker {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn snapshot() -> MainResult<Vec<ProcInfo>> {
     let child = Command::new("ps")
         .args(["-axo", "pid=,ppid=,pgid=,pcpu=,rss=,lstart=,command="])
@@ -202,6 +209,7 @@ pub fn snapshot() -> MainResult<Vec<ProcInfo>> {
     Ok(table)
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn parse(text: &str) -> MainResult<Vec<ProcInfo>> {
     let mut values = Vec::new();
     for line in text.lines() {
