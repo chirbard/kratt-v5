@@ -5,7 +5,7 @@ imports this file, so every tool reads the same rules.
 
 Runs one markdown brief through an ACP v1 coder, writes the handover and
 status next to it, and keeps the wire log outside the vault. Start at
-`roadmap/runner.md`: it is the
+`roadmap/runner.md` (archived, the project is shelved): it is the
 milestone 1 specification. Read the relevant roadmap material before any
 judgement call. Everything under its "Not in milestone 1" stays out.
 
@@ -54,7 +54,7 @@ here, and do not call fake-agent success a live proof.
 
 ## Vault boundary
 
-- `roadmap/` is a gitignored symlink into the vault's `kratt/v5/`. It is
+- `roadmap/` is a gitignored symlink to `~/Documents/obsidian/ai-plans/kratt-v5/`. It is
   design material, never a general route into the vault. Read known paths
   directly; ordinary recursive searches do not follow the symlink.
 - Coding agents never read or index the vault's `notes/`, `files/` or
