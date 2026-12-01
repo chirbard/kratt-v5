@@ -1,4 +1,21 @@
-# kratt-v5
+# kratt-v5 — shelved
+
+A version of **kratt**, a personal research project. Built October 25–27, 2026; kept here as a record. It is not maintained.
+
+**What v5 was:** an architect above coding agents. I talked to it; it wrote briefs and started Claude Code or Codex sessions in the right repo over the Agent Client Protocol, then reviewed their handovers. This repo is the runner: one brief in; one ACP session; a handover, a status and a full wire log out.
+
+**Why it was shelved:**
+
+- **More output than one person can review.** 25 briefs and about 5,400 lines in a day.
+- **The architect itself drifted.** The drift it was meant to fix moved one level up: a small connector became an orchestration product, one reasonable feature at a time.
+- **Each handoff weakened the checks.** The outer agent's permission check saw only `kratt-v5 run brief.md`. In Codex's own approval mode, its AI reviewer approved a `git add` and `git commit` that the runner's policy never saw.
+- **It rebuilt what the tools already do.** Most of the code is sandbox, permission and process plumbing that Claude Code and Codex handle when used directly.
+
+**What I learned:** a session resumed with `reply` was 93% cache reads, so one warm session beats a fresh one per task. "Done" is not "did the work": a cheap model ended a turn after only researching, and the status still said done. Fast tests need the clock passed in; the first suite of about 40 half-mocked process tests took a minute and heated up the laptop.
+
+**Where it went:** v6 drops delegation and keeps the two things I actually wanted: a session that lives in my notes, and a cache that stays warm. It is a thin layer of hooks and notes around one Claude Code session. Limits that hold sit outside the agent: in accounts, keys and human review.
+
+---
 
 One markdown brief → one ACP v1 session → a handover, status and full wire log.
 Milestone 1 is a local runner; the architect supplies the brief and repository.
